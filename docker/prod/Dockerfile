@@ -103,7 +103,13 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # DARPAN_REF only. The other pins stay.
 # 3.5.1 (DAR-BE-377: the sync pulse reads Shopify orders upstream; DAR-BE-378: errors never reach client chat rooms):
 # moves DARPAN_REF only. The other pins stay.
-ARG DARPAN_REF=v3.5.9
+# 3.6.0 (the DAR-OPS-029 code-health sweep, contract 7): moves EVERY component pin with it. The sweep changed each
+# component's services or entities against darpan 3.6.0 (NsRestletConfig dropped, NetSuite inventory path deleted, OMS
+# lookups fail closed, Shopify erasure, database query fence, GraphQL cost walk), so no image may mix 3.6.0 core with an
+# older component tag. moqui-rules moves to v0.2.1 (OC242); moqui-jexl is unchanged. Steve Madden takes 3.6.0 from its own
+# sm-v3.6.0 tag (the Jenkins variant, cut off docker-config v3.6.0 when SM rolls, after one clean prod morning), never
+# from this file on main.
+ARG DARPAN_REF=v3.6.0
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -184,9 +190,9 @@ ARG DARPAN_REF=v3.5.9
 # index's sources and drop the live lookup's read rows (DAR-BE-374); darpan 3.5.0's index reads nothing without them.
 # darpan v3.4.13 moves darpan-hotwax v1.3.5, shopify-darpan v0.11.3 and netsuite-darpan v0.7.2 with it: they carry the
 # order lookup's product reads and links (DAR-CLI-008 part 3), and darpan's lookup#Order finds nothing without them.
-ARG DARPAN_HOTWAX_REF=v1.4.1
-ARG SHOPIFY_DARPAN_REF=v0.12.0
-ARG NETSUITE_DARPAN_REF=v0.8.1
+ARG DARPAN_HOTWAX_REF=v1.5.0
+ARG SHOPIFY_DARPAN_REF=v0.13.0
+ARG NETSUITE_DARPAN_REF=v0.9.0
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
 # v1.5.0's upgrade data seeds an enabled DATABASE SourceSystemConnector row whose extractService
 # names reconciliation.DatabaseExtractionServices.extract#DatabaseRecords — a service that lives
@@ -196,13 +202,15 @@ ARG NETSUITE_DARPAN_REF=v0.8.1
 # darpan v2.1.0; it compiles against it unchanged.
 # v0.2.2 (darpan v2.1.1): another tenant's database source answers exactly like a missing one (DAR-BE-135).
 # No commits for darpan v2.1.2; it compiles against it unchanged.
-ARG DATABASE_DARPAN_REF=v0.4.1
+ARG DATABASE_DARPAN_REF=v0.4.2
 # moqui-gql v0.1.0 (first tag, with darpan v2.1.0): darpan 2.1's audit report, finding and findings roots
 # need it, and the report it serves has no extendedThru. Moves with DARPAN_REF.
 # v0.1.1 (darpan v2.1.1): tenant admins mint API keys for their own tenant (DAR-BE-136); public API
 # paths refuse cookies (DAR-DOCS-005).
 # No commits for darpan v2.1.2; v0.1.1 serves it unchanged.
-ARG MOQUI_GQL_REF=v1.1.1
+# v1.1.2 (darpan v3.6.0): the cost walk costs each fragment once and stops at a step budget (OC211, DoS), and a
+# connection is costed from every edges and node it reaches (OC243).
+ARG MOQUI_GQL_REF=v1.1.2
 # darpan-agent (DAR-BE-159): the embedded Claude agent. Off unless DARPAN_AGENT_ENABLED=true AND a tenant has
 # agentEnabled=Y; it reads ANTHROPIC_API_KEY from the container env at run time (never baked into the image). Like
 # moqui-gql it compileOnly-depends on darpan, so it is built by its own jar task below.
@@ -214,12 +222,15 @@ ARG MOQUI_GQL_REF=v1.1.1
 # v0.4.0 (darpan v3.3.0): the agent's prompts, role models, prices, texts and per-tenant caps are data, and its budgets,
 # timeouts and thresholds are settings (DAR-BE-307, DAR-BE-304). Moves with DARPAN_REF.
 # v0.5.0 (darpan v3.4.0): audit read review raises read-economy tickets (DAR-BE-320). Moves with DARPAN_REF.
-ARG DARPAN_AGENT_REF=v0.5.1
+# v0.5.2 (darpan v3.6.0): one-shot writers record their spend on the tenant ledger (OC186); pastes mask every secret
+# shape darpan's shared redactor does, PEM blocks, URL credentials, secret params and Cookie headers included (OC233, OC244).
+ARG DARPAN_AGENT_REF=v0.5.2
 # moqui-rules (DAR-BE-318): the rules.* entities and services darpan calls, and the ValueChecks class Keep in Spark's
 # LIKE/normalized UDFs load at run time. darpan main depends on it compileOnly, so a darpan ref with DAR-BE-318 does
 # not even configure without it. Nothing depends on it in the build graph, so it has its own jar task below.
 # v0.2.0 (first tag, darpan v3.4.0): rules.* entities, bulk convert#Facts. Moves with DARPAN_REF.
-ARG MOQUI_RULES_REF=v0.2.0
+# v0.2.1 (darpan v3.6.0): a fact's number is read bounded (FactConverter.numberOf; OC242, DoS).
+ARG MOQUI_RULES_REF=v0.2.1
 # moqui-jexl (DAR-BE-334): tenant queries' sandbox, read step and deliveries. A darpan ref with DAR-BE-334 declares
 # depends-on moqui-jexl, so it does not start without it; older darpan refs only load it. Own jar task below.
 ARG MOQUI_JEXL_REF=v0.2.2
