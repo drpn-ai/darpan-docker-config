@@ -436,7 +436,9 @@ Resources:
           drop_invalid_header_fields stays OFF: an ALB treats any header name with an underscore as invalid, and
           Moqui authenticates with login_key / api_key headers (admin CLI + app, header-auth UI, API keys); with it on
           those headers vanish and every call answers "User must be logged in". Desync mitigation stays defensive.
-        must: [routing.http.drop_invalid_header_fields.enabled false while Moqui auth headers contain underscores]
+        must:
+          - routing.http.drop_invalid_header_fields.enabled false while Moqui auth headers contain underscores
+          - routing.http.xff_header_processing.mode append while the task sets webapp_client_ip_header=X-Forwarded-For (Moqui reads the right-most entry, the one the ALB adds; preserve would hand Moqui the client's own header)
     Properties:
       Type: application
       Scheme: internet-facing
@@ -449,6 +451,10 @@ Resources:
           Value: 'false'
         - Key: routing.http.desync_mitigation_mode
           Value: defensive
+        - Key: routing.http.xff_header_processing.mode
+          Value: append
+        - Key: routing.http.xff_client_port.enabled
+          Value: 'false'
 
   TargetGroup:
     Type: AWS::ElasticLoadBalancingV2::TargetGroup
@@ -545,6 +551,10 @@ Resources:
             - { Name: Moqui_DB_NAME, Value: darpan }
             - { Name: Moqui_HOST, Value: !If [HasHostName, !Ref HostName, !GetAtt LoadBalancer.DNSName] }
             - { Name: TIME_ZONE, Value: !Ref TimeZone }
+            # R10 / S23 F-S8: every per-IP limit (passkey, CLI sign-in, password reset) and the /status allowlist key on
+            # ec.user.clientIp. Unset, Moqui takes Jetty's remote address, which Jetty reads from the LEFT-most
+            # X-Forwarded-For entry: the client's own. Set, Moqui reads the right-most entry, which the ALB adds.
+            - { Name: webapp_client_ip_header, Value: X-Forwarded-For }
             - { Name: DARPAN_LOAD_UPGRADE_DATA, Value: 'Y' }
             - { Name: DARPAN_UPGRADE_DATA_TYPES, Value: !Ref UpgradeDataTypes }
             # Moqui reads an env var named like a default-property in place of the conf value; 0 = no scheduler.

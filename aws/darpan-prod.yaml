@@ -1036,6 +1036,7 @@ Resources:
           those headers vanish and every call answers "User must be logged in". Desync mitigation stays defensive.
         must:
           - routing.http.drop_invalid_header_fields.enabled false while Moqui auth headers contain underscores
+          - routing.http.xff_header_processing.mode append while the task sets webapp_client_ip_header=X-Forwarded-For (Moqui reads the right-most entry, the one the ALB adds; preserve would hand Moqui the client's own header)
           - deletion protection blocks a stack delete or an ALB replacement; turn it off in its own reviewed change first
     Properties:
       Type: application
@@ -1049,6 +1050,10 @@ Resources:
           Value: 'false'
         - Key: routing.http.desync_mitigation_mode
           Value: defensive
+        - Key: routing.http.xff_header_processing.mode
+          Value: append
+        - Key: routing.http.xff_client_port.enabled
+          Value: 'false'
         - Key: deletion_protection.enabled
           Value: 'true'
         - Key: access_logs.s3.enabled
@@ -1268,6 +1273,10 @@ Resources:
             - { Name: Moqui_DB_NAME, Value: darpan }
             - { Name: Moqui_HOST, Value: !Ref HostName }
             - { Name: TIME_ZONE, Value: !Ref TimeZone }
+            # R10 / S23 F-S8: every per-IP limit (passkey, CLI sign-in, password reset) and the /status allowlist key on
+            # ec.user.clientIp. Unset, Moqui takes Jetty's remote address, which Jetty reads from the LEFT-most
+            # X-Forwarded-For entry: the client's own. Set, Moqui reads the right-most entry, which the ALB adds.
+            - { Name: webapp_client_ip_header, Value: X-Forwarded-For }
             # DAR-OPS-021: the image bakes no runtime config; heap is 75% of TaskMemory, capped at 6 GB. Required by the entrypoint.
             - { Name: JAVA_OPTS, Value: '-XX:InitialRAMPercentage=25.0 -XX:MaxRAMPercentage=75.0 -XX:MaxHeapSize=6g' }
             - { Name: Moqui_WEBAPP_ALLOW_ORIGINS, Value: !If [HasAllowOrigins, !Ref AllowOrigins, app.drpn.ai] }
