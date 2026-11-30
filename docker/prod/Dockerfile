@@ -115,7 +115,11 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # darpan-hotwax and netsuite-darpan, DAR-BE-420's connection bin spans hotwax, shopify and database. darpan-agent v0.5.3
 # carries CI changes only. Steve Madden takes it from its own sm-v3.6.1 tag at its roll, and needs fork master >= 30c6d701
 # before darpan 3.6.1 (DAR-BE-402's exact record keys), never from this file on main.
-ARG DARPAN_REF=v3.6.1
+# 3.6.2 (patch on 3.6, contract 7 unchanged: DRP-161, DAR-BE-392, DAR-UI-169, DAR-BE-426/428/429/430/432/433, DRP-170,
+# DRP-172, DAR-BE-434): moves DARPAN_REF, SHOPIFY_DARPAN_REF (v0.13.2: DRP-172 returnStatus, DAR-BE-434 isCancelled) and
+# DARPAN_HOTWAX_REF (v1.5.2: DAR-BE-434 isCancelled, its OMS_ORDERS_GQL_V1 definition row reaches the database by the
+# boot load of every darpan-seed file). Every other pin stays on its 3.6.1 tag.
+ARG DARPAN_REF=v3.6.2
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -196,8 +200,8 @@ ARG DARPAN_REF=v3.6.1
 # index's sources and drop the live lookup's read rows (DAR-BE-374); darpan 3.5.0's index reads nothing without them.
 # darpan v3.4.13 moves darpan-hotwax v1.3.5, shopify-darpan v0.11.3 and netsuite-darpan v0.7.2 with it: they carry the
 # order lookup's product reads and links (DAR-CLI-008 part 3), and darpan's lookup#Order finds nothing without them.
-ARG DARPAN_HOTWAX_REF=v1.5.1
-ARG SHOPIFY_DARPAN_REF=v0.13.1
+ARG DARPAN_HOTWAX_REF=v1.5.2
+ARG SHOPIFY_DARPAN_REF=v0.13.2
 ARG NETSUITE_DARPAN_REF=v0.9.1
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
 # v1.5.0's upgrade data seeds an enabled DATABASE SourceSystemConnector row whose extractService
