@@ -123,7 +123,12 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # DRP-172, DAR-BE-434): moves DARPAN_REF, SHOPIFY_DARPAN_REF (v0.13.2: DRP-172 returnStatus, DAR-BE-434 isCancelled) and
 # DARPAN_HOTWAX_REF (v1.5.2: DAR-BE-434 isCancelled, its OMS_ORDERS_GQL_V1 definition row reaches the database by the
 # boot load of every darpan-seed file). Every other pin stays on its 3.6.1 tag.
-ARG DARPAN_REF=v3.6.2
+# 3.6.3 (patch on 3.6, contract 7 with four GraphQL API key methods: DAR-BE-430, DAR-BE-435, DAR-BE-438, DAR-BE-439,
+# DAR-BE-440, DAR-BE-161, DAR-DOCS-010, DRP-173, DRP-174): moves DARPAN_REF, SHOPIFY_DARPAN_REF (v0.13.3: DAR-BE-440),
+# MOQUI_GQL_REF (v1.1.4: the API key outputs darpan 3.6.3's facade reads, so the two move together) and DARPAN_AGENT_REF
+# (v0.5.4: DAR-BE-161, DRP-173). Framework master (upstream 4.0.1 merge) and runtime 726c3ef7 come from DAR-BE-435
+# above. Every other pin stays on its 3.6.1 or 3.6.2 tag.
+ARG DARPAN_REF=v3.6.3
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -205,7 +210,7 @@ ARG DARPAN_REF=v3.6.2
 # darpan v3.4.13 moves darpan-hotwax v1.3.5, shopify-darpan v0.11.3 and netsuite-darpan v0.7.2 with it: they carry the
 # order lookup's product reads and links (DAR-CLI-008 part 3), and darpan's lookup#Order finds nothing without them.
 ARG DARPAN_HOTWAX_REF=v1.5.2
-ARG SHOPIFY_DARPAN_REF=v0.13.2
+ARG SHOPIFY_DARPAN_REF=v0.13.3
 ARG NETSUITE_DARPAN_REF=v0.9.1
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
 # v1.5.0's upgrade data seeds an enabled DATABASE SourceSystemConnector row whose extractService
@@ -225,7 +230,7 @@ ARG DATABASE_DARPAN_REF=v0.4.3
 # v1.1.2 (darpan v3.6.0): the cost walk costs each fragment once and stops at a step budget (OC211, DoS), and a
 # connection is costed from every edges and node it reaches (OC243).
 # v1.1.3 (darpan v3.6.1): API key mint, disable and rotate re-check access live (DAR-BE-417; ships with darpan 3.6.1).
-ARG MOQUI_GQL_REF=v1.1.3
+ARG MOQUI_GQL_REF=v1.1.4
 # darpan-agent (DAR-BE-159): the embedded Claude agent. Off unless DARPAN_AGENT_ENABLED=true AND a tenant has
 # agentEnabled=Y; it reads ANTHROPIC_API_KEY from the container env at run time (never baked into the image). Like
 # moqui-gql it compileOnly-depends on darpan, so it is built by its own jar task below.
@@ -240,7 +245,7 @@ ARG MOQUI_GQL_REF=v1.1.3
 # v0.5.2 (darpan v3.6.0): one-shot writers record their spend on the tenant ledger (OC186); pastes mask every secret
 # shape darpan's shared redactor does, PEM blocks, URL credentials, secret params and Cookie headers included (OC233, OC244).
 # v0.5.3 (darpan v3.6.1): CI runs the component's tests (DAR-OPS-030); no runtime change.
-ARG DARPAN_AGENT_REF=v0.5.3
+ARG DARPAN_AGENT_REF=v0.5.4
 # moqui-rules (DAR-BE-318): the rules.* entities and services darpan calls, and the ValueChecks class Keep in Spark's
 # LIKE/normalized UDFs load at run time. darpan main depends on it compileOnly, so a darpan ref with DAR-BE-318 does
 # not even configure without it. Nothing depends on it in the build graph, so it has its own jar task below.
