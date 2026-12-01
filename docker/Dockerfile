@@ -68,11 +68,15 @@ RUN set -e; \
 # runs. (This file builds the dev/UAT/CI image; docker/prod/Dockerfile builds production. Both are
 # pinned to the same framework tag on purpose.)
 #
-# moqui-runtime v3.9.9 == dev baseline (upstream v4.0.0 adds Groovy 5 + Gradle bumps; adopt in dev
-# first, then bump here). moqui-sftp v1.0.3 is the latest upstream tag. Those two are stable
+# moqui-runtime is pinned to a full upstream master SHA (DAR-BE-435, 2026-12-01): 4.0.0 plus the
+# security commits that pair with the framework fork's upstream 4.0.1 merge (transition authz-action on
+# the Tools screens, same-origin login redirects, signed-in-only preference endpoints). No upstream tag
+# carries them yet, so it is fetched by SHA like the framework (a full 40-char SHA; the short form will
+# not fetch). Move it to the 4.0.1 tag once upstream cuts one. CI's getRuntime clones runtime master
+# (addons.xml), which holds this commit. moqui-sftp v1.0.3 is the latest upstream tag. Those two are
 # immutable refs; MOQUI_FRAMEWORK_REF above is NOT — see the trade-off note.
 ARG MOQUI_FRAMEWORK_REF=master
-ARG MOQUI_RUNTIME_REF=v3.9.9
+ARG MOQUI_RUNTIME_REF=726c3ef75779e2f7b4a7449766af4585e838bda1
 # moqui-atomikos retired: Moqui 4 embeds Bitronix as the default JTA TM; no separate Atomikos component needed.
 ARG MOQUI_SFTP_REF=v1.0.3
 ARG DARPAN_REF=main
@@ -103,7 +107,7 @@ RUN --mount=type=secret,id=netrc,target=/root/.netrc.secret,required=false \
         chmod 600 /root/.netrc; \
     fi; \
     git init /moqui-framework && git -C /moqui-framework remote add origin https://github.com/drpn-ai/moqui-framework.git && git -C /moqui-framework fetch --depth 1 origin "$MOQUI_FRAMEWORK_REF" && git -C /moqui-framework checkout --detach FETCH_HEAD; \
-    git clone --depth 1 -b "$MOQUI_RUNTIME_REF"   https://github.com/moqui/moqui-runtime.git    /moqui-framework/runtime; \
+    git init /moqui-framework/runtime && git -C /moqui-framework/runtime remote add origin https://github.com/moqui/moqui-runtime.git && git -C /moqui-framework/runtime fetch --depth 1 origin "$MOQUI_RUNTIME_REF" && git -C /moqui-framework/runtime checkout --detach FETCH_HEAD; \
     git clone --depth 1 -b "$MOQUI_SFTP_REF"      https://github.com/moqui/moqui-sftp.git       /moqui-framework/runtime/component/moqui-sftp; \
     git clone --depth 1 -b "$DARPAN_REF"          https://github.com/drpn-ai/darpan.git          /moqui-framework/runtime/component/darpan; \
     git clone --depth 1 -b "$DARPAN_HOTWAX_REF"   https://github.com/drpn-ai/darpan-hotwax.git  /moqui-framework/runtime/component/darpan-hotwax; \

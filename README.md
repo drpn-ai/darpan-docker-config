@@ -44,7 +44,7 @@ components to release tags. Values below are the `ARG` defaults in each file.
 | Component | Repo | `docker/Dockerfile` (UAT/CI) | `docker/prod/Dockerfile` |
 |---|---|---|---|
 | moqui-framework | `drpn-ai/moqui-framework` (fork) | `master` | `master` (moves; pass `MOQUI_FRAMEWORK_REF=<sha>` for a reproducible build) |
-| moqui-runtime | `moqui/moqui-runtime` | `v3.9.9` | `v3.9.9` |
+| moqui-runtime | `moqui/moqui-runtime` | `726c3ef7` (full SHA in the file; upstream master, 4.0.0 + 4.0.1 security) | same |
 | moqui-sftp | `moqui/moqui-sftp` | `v1.0.3` | `v1.0.3` |
 | darpan | `drpn-ai/darpan` | `main` | `v3.3.2` |
 | darpan-hotwax | `drpn-ai/darpan-hotwax` | `main` | `v1.2.0` |
