@@ -128,7 +128,11 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # MOQUI_GQL_REF (v1.1.4: the API key outputs darpan 3.6.3's facade reads, so the two move together) and DARPAN_AGENT_REF
 # (v0.5.4: DAR-BE-161, DRP-173). Framework master (upstream 4.0.1 merge) and runtime 726c3ef7 come from DAR-BE-435
 # above. Every other pin stays on its 3.6.1 or 3.6.2 tag.
-ARG DARPAN_REF=v3.6.5
+# 3.6.6 (patch on 3.6, contract 7 unchanged: DAR-BE-453, DAR-UI-174): moves DARPAN_REF, DARPAN_HOTWAX_REF (v1.5.4: every
+# order read carries billToCustomer, salesChannelEnumId and shipGroups), SHOPIFY_DARPAN_REF (v0.13.5: shippingLine.title
+# and app.name) and NETSUITE_DARPAN_REF (v0.9.3: the ADDRESSEE column) together: darpan 3.6.6's cards read those fields.
+# Every other pin stays on its 3.6.4 tag.
+ARG DARPAN_REF=v3.6.6
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -209,9 +213,9 @@ ARG DARPAN_REF=v3.6.5
 # index's sources and drop the live lookup's read rows (DAR-BE-374); darpan 3.5.0's index reads nothing without them.
 # darpan v3.4.13 moves darpan-hotwax v1.3.5, shopify-darpan v0.11.3 and netsuite-darpan v0.7.2 with it: they carry the
 # order lookup's product reads and links (DAR-CLI-008 part 3), and darpan's lookup#Order finds nothing without them.
-ARG DARPAN_HOTWAX_REF=v1.5.3
-ARG SHOPIFY_DARPAN_REF=v0.13.4
-ARG NETSUITE_DARPAN_REF=v0.9.2
+ARG DARPAN_HOTWAX_REF=v1.5.4
+ARG SHOPIFY_DARPAN_REF=v0.13.5
+ARG NETSUITE_DARPAN_REF=v0.9.3
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
 # v1.5.0's upgrade data seeds an enabled DATABASE SourceSystemConnector row whose extractService
 # names reconciliation.DatabaseExtractionServices.extract#DatabaseRecords — a service that lives
