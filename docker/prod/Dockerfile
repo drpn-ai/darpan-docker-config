@@ -128,7 +128,7 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # MOQUI_GQL_REF (v1.1.4: the API key outputs darpan 3.6.3's facade reads, so the two move together) and DARPAN_AGENT_REF
 # (v0.5.4: DAR-BE-161, DRP-173). Framework master (upstream 4.0.1 merge) and runtime 726c3ef7 come from DAR-BE-435
 # above. Every other pin stays on its 3.6.1 or 3.6.2 tag.
-ARG DARPAN_REF=v3.6.4
+ARG DARPAN_REF=v3.6.5
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
