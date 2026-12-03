@@ -132,7 +132,9 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # order read carries billToCustomer, salesChannelEnumId and shipGroups), SHOPIFY_DARPAN_REF (v0.13.5: shippingLine.title
 # and app.name) and NETSUITE_DARPAN_REF (v0.9.3: the ADDRESSEE column) together: darpan 3.6.6's cards read those fields.
 # Every other pin stays on its 3.6.4 tag.
-ARG DARPAN_REF=v3.6.6
+# 3.6.7 (patch on 3.6.6, cut before 3.6.6 reached prod: a conclusion lookup's name is no field of a side's read, DAR-BE-453)
+# moves only DARPAN_REF; never deploy 3.6.6 alone.
+ARG DARPAN_REF=v3.6.7
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
