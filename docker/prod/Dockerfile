@@ -138,7 +138,9 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # total, DAR-BE-453) moves only DARPAN_REF.
 # 3.6.9 (patch on 3.6.8: an order line's item type, DAR-BE-454; DRP-179/191/192/193 fixes; STRAY_PERIOD_FINDINGS cleanup,
 # DAR-BE-443) moves DARPAN_HOTWAX_REF v1.5.5 and SHOPIFY_DARPAN_REF v0.13.6 with it (see the component block below).
-ARG DARPAN_REF=v3.6.9
+# 3.6.10 (3.6.9 plus DAR-BE-454's drift-check fix, an automation with an extract option reads in sync; 3.6.9 never had
+# an image) moves only DARPAN_REF; the 3.6.9 component pins below stay.
+ARG DARPAN_REF=v3.6.10
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
