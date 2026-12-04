@@ -136,7 +136,9 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # moves only DARPAN_REF; never deploy 3.6.6 alone.
 # 3.6.8 (patch on 3.6.7 with app 4.5.11: a store sale's ship method is No shipping; a sales order line carries its order's
 # total, DAR-BE-453) moves only DARPAN_REF.
-ARG DARPAN_REF=v3.6.8
+# 3.6.9 (patch on 3.6.8: an order line's item type, DAR-BE-454; DRP-179/191/192/193 fixes; STRAY_PERIOD_FINDINGS cleanup,
+# DAR-BE-443) moves DARPAN_HOTWAX_REF v1.5.5 and SHOPIFY_DARPAN_REF v0.13.6 with it (see the component block below).
+ARG DARPAN_REF=v3.6.9
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -211,14 +213,17 @@ ARG DARPAN_REF=v3.6.8
 # darpan v2.1.9 moves alone: rule batches are released once run and matched pairs come 2,000 at a time (DAR-BE-166).
 # darpan v2.1.10 moves alone: a conclusion tree saves on a compare scope with no scopeMode (DAR-BE-168).
 # darpan v2.1.11 moves alone: an audit's first play runs (DAR-BE-172); a lookup can attach every record under a key (DAR-BE-174).
+# darpan v3.6.9 moves darpan-hotwax v1.5.5 and shopify-darpan v0.13.6 with it (DAR-BE-454): darpan's order lines read the
+# productTypeId and isGiftCard/requiresShipping the two components' reads now carry; shopify-darpan v0.13.6 also reads
+# completed returns by key (DRP-191). Move the three together.
 # darpan v3.5.3 moves darpan-hotwax v1.4.1 and netsuite-darpan v0.8.1 with it (DAR-BE-320): netsuite-darpan's audit read by change
 # calls darpan-hotwax's read#HotWaxOmsChangedOrderIds, so the two move together; shopify-darpan stays at v0.12.0.
 # darpan v3.5.0 moves darpan-hotwax v1.4.0, shopify-darpan v0.12.0 and netsuite-darpan v0.8.0 with it: they carry the ID
 # index's sources and drop the live lookup's read rows (DAR-BE-374); darpan 3.5.0's index reads nothing without them.
 # darpan v3.4.13 moves darpan-hotwax v1.3.5, shopify-darpan v0.11.3 and netsuite-darpan v0.7.2 with it: they carry the
 # order lookup's product reads and links (DAR-CLI-008 part 3), and darpan's lookup#Order finds nothing without them.
-ARG DARPAN_HOTWAX_REF=v1.5.4
-ARG SHOPIFY_DARPAN_REF=v0.13.5
+ARG DARPAN_HOTWAX_REF=v1.5.5
+ARG SHOPIFY_DARPAN_REF=v0.13.6
 ARG NETSUITE_DARPAN_REF=v0.9.3
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
 # v1.5.0's upgrade data seeds an enabled DATABASE SourceSystemConnector row whose extractService
