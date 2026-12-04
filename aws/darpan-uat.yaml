@@ -282,6 +282,26 @@ Resources:
         PasswordLength: 64
         ExcludePunctuation: true
 
+  DbMasterSecret:
+    Type: AWS::SecretsManager::Secret
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          own secret instead of ManageMasterUserPassword (prod's pattern): RDS rotated the managed master secret on
+          2026-12-04 to a password holding '<', which the entrypoint seds into MoquiProductionConf.xml, so every new
+          task failed to parse its conf; and ECS injects secrets only at task start, so a rotation also denied every
+          new DB connection of the running task
+        must: [no rotation unless the rotation also restarts the ECS service; no punctuation (the entrypoint seds conf values)]
+    Properties:
+      Description: Darpan MySQL master user (UAT rehearsal)
+      GenerateSecretString:
+        SecretStringTemplate: '{"username":"darpanadmin"}'
+        GenerateStringKey: password
+        PasswordLength: 40
+        ExcludePunctuation: true
+
   # ---------- Database ----------
   DbSubnetGroup:
     Type: AWS::RDS::DBSubnetGroup
@@ -306,7 +326,7 @@ Resources:
     UpdateReplacePolicy: Snapshot
     Metadata:
       com.aws.cloudformation.Context:
-        why: single-AZ for the rehearsal (prod -> MultiAZ + DeletionProtection); RDS manages and rotates the master password in Secrets Manager
+        why: single-AZ for the rehearsal (prod -> MultiAZ + DeletionProtection); the master password is DbMasterSecret's (no RDS-managed rotation)
         must: [StorageEncrypted, not publicly accessible]
     Properties:
       Engine: mysql
@@ -316,7 +336,7 @@ Resources:
       DBSnapshotIdentifier: !If [FromSnapshot, !Ref DbSnapshotIdentifier, !Ref AWS::NoValue]
       DBName: !If [FromSnapshot, !Ref AWS::NoValue, darpan]
       MasterUsername: !If [FromSnapshot, !Ref AWS::NoValue, darpanadmin]
-      ManageMasterUserPassword: true
+      MasterUserPassword: !Sub '{{resolve:secretsmanager:${DbMasterSecret}:SecretString:password}}'
       AllocatedStorage: '20'
       MaxAllocatedStorage: 100
       StorageType: gp3
@@ -393,7 +413,7 @@ Resources:
                 Resource:
                   - !Ref CryptPassSecret
                   - !Ref JwtKeySecret
-                  - !GetAtt Database.MasterUserSecret.SecretArn
+                  - !Ref DbMasterSecret
 
   TaskRole:
     Type: AWS::IAM::Role
@@ -572,8 +592,8 @@ Resources:
               - { Name: scheduled_job_check_time, Value: '0' }
               - !Ref AWS::NoValue
           Secrets:
-            - { Name: Moqui_DB_USER, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:username::' }
-            - { Name: Moqui_DB_PASSWORD, ValueFrom: !Sub '${Database.MasterUserSecret.SecretArn}:password::' }
+            - { Name: Moqui_DB_USER, ValueFrom: !Sub '${DbMasterSecret}:username::' }
+            - { Name: Moqui_DB_PASSWORD, ValueFrom: !Sub '${DbMasterSecret}:password::' }
             - { Name: entity_ds_crypt_pass, ValueFrom: !Ref CryptPassSecret }
             - { Name: JWT_KEY, ValueFrom: !Ref JwtKeySecret }
           LogConfiguration:
