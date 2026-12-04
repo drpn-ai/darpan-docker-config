@@ -1,5 +1,5 @@
 diff --git a/build.gradle b/build.gradle
-index 991f5cb6..36c0b1bc 100644
+index 16b9eb4..5180864 100644
 --- a/build.gradle
 +++ b/build.gradle
 @@ -33,6 +33,8 @@ dependencyUpdates.resolutionStrategy {
@@ -9,9 +9,9 @@ index 991f5cb6..36c0b1bc 100644
 +        // Add exports needed by Spark on newer JDKs (JDK 17/21).
 +        jvmArgs '--add-exports=java.base/sun.nio.ch=ALL-UNNAMED'
      }
-     repositories {
-         mavenCentral()
-@@ -719,14 +721,14 @@ task gitMergeAll {
+     // DRP-190: Gradle compiles Groovy in a worker daemon capped at 512 MB; since the 4.0.1 merge (Groovy 5.1.1)
+     // :framework:compileGroovy ran out of it on GitHub runners (darpan CI, the agent's backend assembly). Build only.
+@@ -724,14 +726,14 @@ task gitMergeAll {
  
  task run(type: JavaExec) {
      dependsOn checkRuntime, allBuildTasks, cleanTempDir
@@ -28,7 +28,7 @@ index 991f5cb6..36c0b1bc 100644
      systemProperties = ['moqui.conf':moquiConfProduction, 'moqui.runtime':moquiRuntime]
      mainClass = '-jar'; args = [warName]
  }
-@@ -735,25 +737,25 @@ task load(type: JavaExec) {
+@@ -740,25 +742,25 @@ task load(type: JavaExec) {
      description = "Run Moqui to load data; to specify data types use something like: gradle load -Ptypes=seed,seed-initial,install"
      dependsOn checkRuntime, allBuildTasks
      systemProperties = ['moqui.conf':moquiConfDev, 'moqui.runtime':moquiRuntime]
