@@ -127,7 +127,7 @@ out() { aws cloudformation describe-stacks --stack-name "$STACK" --query "Stacks
 service_ids() { CLUSTER=$(out ClusterName); SERVICE=$(out ServiceName); BASE=$(out BaseUrl); }
 
 # After a new task was asked for at epoch-ms $1: service stable, / answers 2xx/3xx (as the ALB health check), and the boot's data load skipped
-# no file (Moqui logs "Skipping to next file after error" and carries on, so the app still answers 200).
+# no file (Moqui logs "Skipping to next file after error" and carries on, so the app still answers 200), and created or altered every table.
 verify() {
   local since=$1 code=000 bad
   log "waiting for the ECS service to settle"
@@ -155,6 +155,14 @@ verify() {
     printf '%s\n' "$bad" | tr '\t' '\n' | grep -o -E 'Error loading entity data from [^ ]+' | sort -u | sed 's/^/    skipped: /' >&2
     die 7 "$BASE/ answers, but the boot's data load skipped the file(s) above (FK order or bad data)"
   fi
+  # A table or column the boot could not create or alter (MySQL "Row size too large", a bad type): Moqui's EntityDbMeta logs the
+  # SQL Exception, then still logs "Added column", and the app answers 200 until something writes that field (DAR-BE-455, 2026-12-05).
+  bad=$(aws logs filter-log-events --log-group-name "/ecs/$STACK/darpan" --start-time "$since" \
+        --filter-pattern '"EntityDbMeta" "SQL Exception"' --query 'events[].message' --output text 2>/dev/null || true)
+  if [ -n "$bad" ] && [ "$bad" != None ]; then
+    printf '%s\n' "$bad" | tr '\t' '\n' | grep -o -E 'following SQL \[[^]]{0,160}|SQL[A-Za-z]*Exception: [^.]{0,160}' | sort -u | sed 's/^/    schema: /' >&2
+    die 7 "$BASE/ answers, but the boot could not create or alter the table(s) above; a write to them will fail"
+  fi
 }
 
 # ---------- restart: same image, same parameters ----------
@@ -170,7 +178,7 @@ if [ "$RESTART" = 1 ]; then
   aws ecs update-service --cluster "$CLUSTER" --service "$SERVICE" --force-new-deployment >/dev/null
   log "restarting $STACK on $CUR"
   verify "$T0"
-  log "restarted: $STACK runs $CUR; $BASE/ healthy; boot data loaded without skipped files"
+  log "restarted: $STACK runs $CUR; $BASE/ healthy; boot data loaded without skipped files or schema errors"
   exit 0
 fi
 
@@ -339,4 +347,4 @@ service_ids
 DESIRED=$(aws ecs describe-services --cluster "$CLUSTER" --services "$SERVICE" --query 'services[0].desiredCount' --output text)
 if [ "$DESIRED" = 0 ]; then log "deployed $TAG with DesiredCount 0: nothing running to check"; exit 0; fi
 verify "$T0"
-log "deployed: $STACK runs $TAG; $BASE/ healthy; boot data loaded without skipped files"
+log "deployed: $STACK runs $TAG; $BASE/ healthy; boot data loaded without skipped files or schema errors"
