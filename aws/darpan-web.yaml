@@ -1,0 +1,256 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  One Darpan web front end (app, app-uat, admin, crm) as static files on Darpan's own AWS (DAR-OPS-032),
+  replacing Firebase Hosting: a private S3 bucket read only by one CloudFront distribution (Origin Access
+  Control), a CloudFront Function that sends app routes to index.html, and a response headers policy that
+  carries the CSP, HSTS and Permissions-Policy firebase.json used to send. Deploy the stack once per site;
+  files go up with aws/web-deploy.sh. Backends are out of scope: ConnectSrc names whichever one the site calls.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: viewer -> CloudFront (TLS, headers policy, SPA rewrite function) -> S3 bucket (private, OAC only)
+
+Parameters:
+  SiteName:
+    Type: String
+    AllowedPattern: '^[a-z][a-z0-9-]{1,30}$'
+    Description: Short site name used in resource names (app, app-uat, admin, admin-uat, crm).
+  DomainName:
+    Type: String
+    Default: ''
+    Description: >-
+      Custom host (admin.drpn.ai). Empty serves only the distribution's own *.cloudfront.net name, for a dry
+      run before the certificate exists or before DNS moves.
+  CertificateArn:
+    Type: String
+    Default: ''
+    Description: >-
+      ACM certificate covering DomainName. CloudFront only accepts certificates from us-east-1, whatever
+      Region this stack runs in. Required when DomainName is set.
+  ConnectSrc:
+    Type: String
+    Default: ''
+    Description: >-
+      Space-separated origins the page may call, added to CSP connect-src after 'self' (https://api.drpn.ai,
+      http://localhost:8080 for a backend on your own machine, PostHog hosts for the prod app).
+  ContentSecurityPolicy:
+    Type: String
+    Default: ''
+    Description: >-
+      Full CSP that replaces the standard Darpan policy (for an app that is not darpan-ui or darpan-admin-ui,
+      such as the CRM front end). Empty uses the standard policy built from ConnectSrc.
+  PriceClass:
+    Type: String
+    Default: PriceClass_200
+    AllowedValues: [PriceClass_100, PriceClass_200, PriceClass_All]
+    Description: >-
+      Edge locations served. PriceClass_200 includes India as well as North America and Europe;
+      PriceClass_100 would route Indian users to European edges.
+
+Conditions:
+  HasDomain: !Not [!Equals [!Ref DomainName, '']]
+  HasCustomCsp: !Not [!Equals [!Ref ContentSecurityPolicy, '']]
+
+Rules:
+  DomainNeedsCertificate:
+    RuleCondition: !Not [!Equals [!Ref DomainName, '']]
+    Assertions:
+      - Assert: !Not [!Equals [!Ref CertificateArn, '']]
+        AssertDescription: CertificateArn (us-east-1) is required when DomainName is set.
+
+Resources:
+  SiteBucket:
+    Type: AWS::S3::Bucket
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Holds the built site. The name is fixed (site + account, not stack name) so web-deploy.sh and a
+          human can find it without reading outputs; it stays unique because each site has one stack per account.
+        must: Never public; only the Distribution reads it, through OAC.
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Properties:
+      BucketName: !Sub 'darpan-web-${SiteName}-${AWS::AccountId}'
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault:
+              SSEAlgorithm: AES256
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules:
+          - ObjectOwnership: BucketOwnerEnforced
+      # Versioning keeps the previous index.html, so a bad deploy rolls back by restoring one object.
+      VersioningConfiguration:
+        Status: Enabled
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-replaced-versions
+            Status: Enabled
+            NoncurrentVersionExpiration:
+              NoncurrentDays: 30
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload:
+              DaysAfterInitiation: 1
+
+  SiteBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Lets exactly this account's one distribution read objects; denies any non-TLS request.
+        must: Keep both AWS:SourceArn and AWS:SourceAccount (confused-deputy guard).
+    Properties:
+      Bucket: !Ref SiteBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: CloudFrontReadsThroughOac
+            Effect: Allow
+            Principal:
+              Service: cloudfront.amazonaws.com
+            Action: s3:GetObject
+            Resource: !Sub '${SiteBucket.Arn}/*'
+            Condition:
+              StringEquals:
+                AWS:SourceArn: !Sub 'arn:${AWS::Partition}:cloudfront::${AWS::AccountId}:distribution/${Distribution}'
+                AWS:SourceAccount: !Ref AWS::AccountId
+          - Sid: TlsOnly
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource:
+              - !GetAtt SiteBucket.Arn
+              - !Sub '${SiteBucket.Arn}/*'
+            Condition:
+              Bool:
+                aws:SecureTransport: 'false'
+
+  OriginAccessControl:
+    Type: AWS::CloudFront::OriginAccessControl
+    Properties:
+      OriginAccessControlConfig:
+        Name: !Sub '${AWS::StackName}-oac'
+        OriginAccessControlOriginType: s3
+        SigningBehavior: always
+        SigningProtocol: sigv4
+
+  # Sends app routes (/runs/RS_100004, /audits/12) to index.html. Only paths whose last segment ends in a
+  # known file extension go to S3 unchanged, so a missing chunk stays a visible error instead of coming back
+  # as HTML (what a blanket 403 -> index.html error mapping would do with a private bucket).
+  SpaRewriteFunction:
+    Type: AWS::CloudFront::Function
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Vue router owns every non-file path; S3 only knows files.
+        must: A CloudFront Function, never Lambda@Edge (excluded on this AWS account type).
+    Properties:
+      Name: !Sub '${AWS::StackName}-spa-rewrite'
+      AutoPublish: true
+      FunctionConfig:
+        Comment: Darpan SPA routes to index.html (DAR-OPS-032)
+        Runtime: cloudfront-js-2.0
+      FunctionCode: |
+        var FILE = /\.(html|js|mjs|css|map|json|txt|xml|webmanifest|svg|png|jpe?g|gif|webp|avif|ico|woff2?|ttf|otf|pdf|mp4|webm)$/i;
+        function handler(event) {
+          var request = event.request;
+          if (!FILE.test(request.uri)) {
+            request.uri = '/index.html';
+          }
+          return request;
+        }
+
+  HeadersPolicy:
+    Type: AWS::CloudFront::ResponseHeadersPolicy
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Carries the headers firebase.json used to send; Override true so nothing in S3 metadata can weaken them.
+        must: connect-src lists only the backend(s) the site calls; frame-ancestors stays 'none'.
+    Properties:
+      ResponseHeadersPolicyConfig:
+        Name: !Sub '${AWS::StackName}-headers'
+        Comment: Security headers formerly sent by firebase.json (DAR-OPS-032)
+        SecurityHeadersConfig:
+          ContentSecurityPolicy:
+            Override: true
+            # Both apps self-host their fonts (style.css), so neither Google Fonts nor Firebase's script
+            # hosts are allowed any more.
+            ContentSecurityPolicy: !If
+              - HasCustomCsp
+              - !Ref ContentSecurityPolicy
+              - !Sub "default-src 'self';base-uri 'self';object-src 'none';font-src 'self' data:;script-src 'self';img-src 'self' data: https:;style-src 'self' 'unsafe-inline';connect-src 'self' ${ConnectSrc};frame-ancestors 'none';form-action 'self';"
+          StrictTransportSecurity:
+            Override: true
+            AccessControlMaxAgeSec: 31536000
+            IncludeSubdomains: true
+            Preload: true
+          ContentTypeOptions:
+            Override: true
+          FrameOptions:
+            Override: true
+            FrameOption: DENY
+          ReferrerPolicy:
+            Override: true
+            ReferrerPolicy: strict-origin-when-cross-origin
+        CustomHeadersConfig:
+          Items:
+            - Header: Permissions-Policy
+              Override: true
+              Value: 'camera=(self), microphone=(), geolocation=(), payment=(), usb=()'
+
+  Distribution:
+    Type: AWS::CloudFront::Distribution
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: Serves the site over TLS from edge locations; the custom domain's cert must come from us-east-1.
+        must: Viewer requests redirect to HTTPS; only GET and HEAD reach the bucket.
+    Properties:
+      DistributionConfig:
+        Comment: !Sub 'Darpan web ${SiteName} (DAR-OPS-032)'
+        Enabled: true
+        HttpVersion: http2and3
+        IPV6Enabled: true
+        PriceClass: !Ref PriceClass
+        DefaultRootObject: index.html
+        Aliases: !If [HasDomain, [!Ref DomainName], !Ref 'AWS::NoValue']
+        ViewerCertificate: !If
+          - HasDomain
+          - AcmCertificateArn: !Ref CertificateArn
+            SslSupportMethod: sni-only
+            MinimumProtocolVersion: TLSv1.2_2021
+          - CloudFrontDefaultCertificate: true
+        Origins:
+          - Id: site-bucket
+            DomainName: !GetAtt SiteBucket.RegionalDomainName
+            OriginAccessControlId: !GetAtt OriginAccessControl.Id
+            S3OriginConfig:
+              OriginAccessIdentity: ''
+        DefaultCacheBehavior:
+          TargetOriginId: site-bucket
+          ViewerProtocolPolicy: redirect-to-https
+          AllowedMethods: [GET, HEAD]
+          CachedMethods: [GET, HEAD]
+          Compress: true
+          # Managed CachingOptimized: honours each object's Cache-Control, which web-deploy.sh sets
+          # (assets immutable for a year, index.html and the rest no-cache).
+          CachePolicyId: 658327ea-f89d-4fab-a63d-7e88639e58f6
+          ResponseHeadersPolicyId: !Ref HeadersPolicy
+          FunctionAssociations:
+            - EventType: viewer-request
+              FunctionARN: !GetAtt SpaRewriteFunction.FunctionMetadata.FunctionARN
+
+Outputs:
+  BucketName:
+    Value: !Ref SiteBucket
+  DistributionId:
+    Value: !Ref Distribution
+  DistributionDomainName:
+    Description: CNAME target for DomainName at Netlify DNS.
+    Value: !GetAtt Distribution.DomainName
+  Url:
+    Value: !If [HasDomain, !Sub 'https://${DomainName}', !Sub 'https://${Distribution.DomainName}']
