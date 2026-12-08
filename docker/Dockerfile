@@ -21,10 +21,12 @@ ARG BASE_IMAGE=public.ecr.aws/j6s7y7u4/hotwax/ubuntu:22.04
 # self-contained Temurin 21 (Ubuntu/glibc — ABI-compatible with the 22.04 base) instead of depending
 # on the base image's apt sources. eclipse-temurin:21-jdk is the same JDK image docker/simple uses.
 # DAR-OPS-004: pinned by digest (the multi-arch index: arm64 for Darpan's builds, amd64 elsewhere). Resolved
-# 2026-11-13 = Temurin 21.0.13+9, the JDK the running prod image already had; the tag now builds on Ubuntu 26.04
-# but the JDK tree is self-contained and was checked running on the 22.04 base. Move it on purpose:
+# 2026-12-08 = Temurin 21.0.13.1+2 (DAR-OPS-022: the 2026-11-17 out-of-band fixes, CVE-2026-114938 "Java4Shell" and
+# CVE-2026-114939..114946; was 21.0.13+9 @ 0a3f3298). Same index as eclipse-temurin:21.0.13.1_2-jdk, Ubuntu 26.04 like
+# the previous pin, whose self-contained JDK tree was checked running on the 22.04 base (this one: on its first UAT
+# build). Move it on purpose:
 #   docker buildx imagetools inspect eclipse-temurin:21-jdk   (the top-level Digest)
-FROM eclipse-temurin:21-jdk@sha256:0a3f329821dcadf54b2a3033a15e2e9f007069a9db43d7f51897e6b80e726b07 AS jdk21
+FROM eclipse-temurin:21-jdk@sha256:c861c938f5ca89b5f2c22ac53d1dc270a1b029bace4fbccb6aa7966d569656d0 AS jdk21
 
 FROM ${BASE_IMAGE}
 
