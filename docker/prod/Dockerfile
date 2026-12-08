@@ -140,12 +140,17 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # DAR-BE-443) moves DARPAN_HOTWAX_REF v1.5.5 and SHOPIFY_DARPAN_REF v0.13.6 with it (see the component block below).
 # 3.6.10 (3.6.9 plus DAR-BE-454's drift-check fix, an automation with an extract option reads in sync; 3.6.9 never had
 # an image) moves only DARPAN_REF; the 3.6.9 component pins below stay.
+# 3.7.1 (hotfix, contract 7 plus list#TenantMembers: DAR-BE-458 query webhook delivery and the auditReport source,
+# DAR-BE-459 new-device and CLI sign-in emails, DAR-UI-181 schedule recipients, DAR-BE-457 line-id fields, DAR-BE-444 a)
+# moves DARPAN_REF with DARPAN_HOTWAX_REF v1.6.1, SHOPIFY_DARPAN_REF v0.14.1 and DARPAN_AGENT_REF v0.6.1; the other pins
+# stay. Cut from UAT's build uat-main-202612081004-d018c04: framework master was e3f4ea3f, as for 3.7.0; database-darpan
+# and moqui-rules ran their licence-only heads there (15b3e1b, b4949a8), the same code as v0.4.3 and v0.2.2.
 # 3.7.0 (minor, contract 7 plus two admin methods: DAR-BE-455 HotWax open-order snapshots, DAR-BE-456/DAR-ADMIN-020 Shopify
 # API 2026-10 and the version board, DAR-UI-176 the agent on a run, DRP-196 and the Linear fixes) moves DARPAN_REF with
 # DARPAN_HOTWAX_REF v1.6.0, SHOPIFY_DARPAN_REF v0.14.0, NETSUITE_DARPAN_REF v0.10.0 and DARPAN_AGENT_REF v0.6.0 (see the
 # component blocks below). Cut from UAT's build uat-main-202612050821-6f553c0: framework master was e3f4ea3f (DRP-194);
 # for a byte-identical image pass --build-arg MOQUI_FRAMEWORK_REF=e3f4ea3fe9a066f8ccc4124e065e263563ac1d85 if master has moved.
-ARG DARPAN_REF=v3.7.0
+ARG DARPAN_REF=v3.7.1
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -223,6 +228,8 @@ ARG DARPAN_REF=v3.7.0
 # darpan v3.6.9 moves darpan-hotwax v1.5.5 and shopify-darpan v0.13.6 with it (DAR-BE-454): darpan's order lines read the
 # productTypeId and isGiftCard/requiresShipping the two components' reads now carry; shopify-darpan v0.13.6 also reads
 # completed returns by key (DRP-191). Move the three together.
+# darpan v3.7.1 moves darpan-hotwax v1.6.1 (OMS_NETSUITE_RECON_REPORT_POST_V1, the destination darpan 3.7.1's query webhook
+# posts to; completedLineIds, DAR-BE-457) and shopify-darpan v0.14.1 (closedLineIds) with it; netsuite-darpan stays.
 # darpan v3.7.0 moves darpan-hotwax v1.6.0, netsuite-darpan v0.10.0 and shopify-darpan v0.14.0 with it: DAR-BE-455's
 # read by change keeps its change marks on darpan's executions, reads them from darpan-hotwax's HotWaxOmsOpenOrderSnapshot,
 # and netsuite-darpan's read by change asks darpan-hotwax for them (basisUnusable); shopify-darpan v0.14.0 carries API
@@ -233,8 +240,8 @@ ARG DARPAN_REF=v3.7.0
 # index's sources and drop the live lookup's read rows (DAR-BE-374); darpan 3.5.0's index reads nothing without them.
 # darpan v3.4.13 moves darpan-hotwax v1.3.5, shopify-darpan v0.11.3 and netsuite-darpan v0.7.2 with it: they carry the
 # order lookup's product reads and links (DAR-CLI-008 part 3), and darpan's lookup#Order finds nothing without them.
-ARG DARPAN_HOTWAX_REF=v1.6.0
-ARG SHOPIFY_DARPAN_REF=v0.14.0
+ARG DARPAN_HOTWAX_REF=v1.6.1
+ARG SHOPIFY_DARPAN_REF=v0.14.1
 ARG NETSUITE_DARPAN_REF=v0.10.0
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
 # v1.5.0's upgrade data seeds an enabled DATABASE SourceSystemConnector row whose extractService
@@ -271,7 +278,9 @@ ARG MOQUI_GQL_REF=v1.1.4
 # v0.5.3 (darpan v3.6.1): CI runs the component's tests (DAR-OPS-030); no runtime change.
 # v0.6.0 (darpan v3.7.0): run-scoped agent turns (DAR-UI-176) read darpan 3.7.0's AgentConversation run columns and
 # get#AgentRunRecord; ADD_CHECK carries fixOwner (DRP-176), which darpan 3.7.0 accepts. Moves with DARPAN_REF.
-ARG DARPAN_AGENT_REF=v0.6.0
+# v0.6.1 (darpan v3.7.1): Haiku briefs for the new-device and CLI sign-in emails' smile line (DAR-BE-459). Moves with
+# DARPAN_REF.
+ARG DARPAN_AGENT_REF=v0.6.1
 # moqui-rules (DAR-BE-318): the rules.* entities and services darpan calls, and the ValueChecks class Keep in Spark's
 # LIKE/normalized UDFs load at run time. darpan main depends on it compileOnly, so a darpan ref with DAR-BE-318 does
 # not even configure without it. Nothing depends on it in the build graph, so it has its own jar task below.
