@@ -140,6 +140,8 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # DAR-BE-443) moves DARPAN_HOTWAX_REF v1.5.5 and SHOPIFY_DARPAN_REF v0.13.6 with it (see the component block below).
 # 3.6.10 (3.6.9 plus DAR-BE-454's drift-check fix, an automation with an extract option reads in sync; 3.6.9 never had
 # an image) moves only DARPAN_REF; the 3.6.9 component pins below stay.
+# 3.7.2 (hotfix, contract 7 unchanged: DAR-BE-460 a peak-held audit's blank date opens the held morning) moves only
+# DARPAN_REF; the 3.7.1 pins below stay. Cut from UAT's build uat-main-202612081124-e864bca (darpan eb8cf9e5).
 # 3.7.1 (hotfix, contract 7 plus list#TenantMembers: DAR-BE-458 query webhook delivery and the auditReport source,
 # DAR-BE-459 new-device and CLI sign-in emails, DAR-UI-181 schedule recipients, DAR-BE-457 line-id fields, DAR-BE-444 a)
 # moves DARPAN_REF with DARPAN_HOTWAX_REF v1.6.1, SHOPIFY_DARPAN_REF v0.14.1 and DARPAN_AGENT_REF v0.6.1; the other pins
@@ -150,7 +152,7 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # DARPAN_HOTWAX_REF v1.6.0, SHOPIFY_DARPAN_REF v0.14.0, NETSUITE_DARPAN_REF v0.10.0 and DARPAN_AGENT_REF v0.6.0 (see the
 # component blocks below). Cut from UAT's build uat-main-202612050821-6f553c0: framework master was e3f4ea3f (DRP-194);
 # for a byte-identical image pass --build-arg MOQUI_FRAMEWORK_REF=e3f4ea3fe9a066f8ccc4124e065e263563ac1d85 if master has moved.
-ARG DARPAN_REF=v3.7.1
+ARG DARPAN_REF=v3.7.2
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
