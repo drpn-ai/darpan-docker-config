@@ -1,0 +1,63 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  The one identity Anthropic trusts for the agent loops (DAR-OPS-034 Part C, DAR-OPS-037): a role that may mint an
+  AWS-signed JWT for audience https://api.anthropic.com and nothing else. Anthropic's workload identity federation rule
+  matches this role's ARN and exchanges the JWT for a short-lived access token, so no Anthropic API key is stored.
+  Whoever needs Claude (the loops task, a person running a bake-off) assumes this role; the trust list says who may.
+  Deployed in the UAT project. Prod's darpan-agent keeps its own task-role rule (DAR-BE-244) and is not touched here.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: principal -> sts:AssumeRole darpan-loops-claude -> sts:GetWebIdentityToken (aud api.anthropic.com) -> Anthropic token exchange
+    must:
+      - outbound web identity federation is enabled on the account (aws iam enable-outbound-web-identity-federation), else minting fails
+      - the role mints only the Anthropic audience, for at most 3600 s; it holds no other permission
+      - TrustedPrincipalArns lists exact role ARNs, never an account root or a wildcard
+    ref: darpan-docker-config/aws/darpan-prod.yaml (anthropic-workload-identity, the same policy on prod's task role)
+
+Parameters:
+  TrustedPrincipalArns:
+    Type: CommaDelimitedList
+    Description: >-
+      Exact IAM role ARNs that may assume this role (the loops task role once Part C deploys it; a person's role for a
+      one-off test). Comma separated.
+    AllowedPattern: '^arn:aws:iam::\d{12}:role/[A-Za-z0-9+=,.@_/-]+$'
+
+Resources:
+  ClaudeRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Sub '${AWS::StackName}'
+      Description: Mints AWS-signed JWTs for Anthropic workload identity federation (agent loops). Nothing else.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: TrustedPrincipalsOnly
+            Effect: Allow
+            Principal:
+              AWS: !Ref TrustedPrincipalArns
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: anthropic-workload-identity
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: MintAnthropicIdentityToken
+                Effect: Allow
+                Action: sts:GetWebIdentityToken
+                Resource: '*'
+                Condition:
+                  'ForAllValues:StringEquals': { 'sts:IdentityTokenAudience': 'https://api.anthropic.com' }
+                  'Null': { 'sts:IdentityTokenAudience': 'false' }
+                  NumericLessThanEquals: { 'sts:DurationSeconds': 3600 }
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}' }
+        - { Key: Project, Value: darpan-loops }
+
+Outputs:
+  ClaudeRoleArn:
+    Description: The ARN Anthropic's federation rule must match.
+    Value: !GetAtt ClaudeRole.Arn
