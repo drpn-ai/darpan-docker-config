@@ -356,11 +356,13 @@ Resources:
     Type: AWS::EFS::FileSystem
     Metadata:
       com.aws.cloudformation.Context:
-        why: replaces HotWax's datamanager persistent volume (reconciliation-runs, OrderIdMap); rehearsal data is disposable
+        why: >-
+          replaces HotWax's datamanager persistent volume (reconciliation-runs, OrderIdMap); rehearsal data is disposable.
+          Bursting, not elastic (DAR-OPS-038): no per-GB charge; ~22 GiB/day of credits at 5 GiB vs ~2.4 GB/day used.
     Properties:
       Encrypted: true
       PerformanceMode: generalPurpose
-      ThroughputMode: elastic
+      ThroughputMode: bursting
       FileSystemTags: [{ Key: Name, Value: !Sub '${AWS::StackName}-datamanager' }]
 
   MountTargetA:
@@ -630,6 +632,34 @@ Resources:
         - ContainerName: darpan
           ContainerPort: 8080
           TargetGroupArn: !Ref TargetGroup
+
+  UatOfficeHours:
+    Type: AWS::ApplicationAutoScaling::ScalableTarget
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          DAR-OPS-038 (Aditi 2026-12-09): UAT runs Mon-Fri 09:00-21:00 IST only (~$27/mo less Fargate). 21:00 sets
+          the task count to 0; 09:00 sets it back to DesiredCount, so a deliberate stop (DesiredCount=0, e.g. the
+          clone-scrub window) is never woken by the morning action. A deploy outside hours leaves the task at 0 and
+          deploy.sh's health check fails: wake it first with
+          aws application-autoscaling register-scalable-target --service-namespace ecs
+          --scalable-dimension ecs:service:DesiredCount --resource-id service/<cluster>/<service>
+          --min-capacity 1 --max-capacity 1   (holds until the next 21:00 action).
+    Properties:
+      ServiceNamespace: ecs
+      ScalableDimension: ecs:service:DesiredCount
+      ResourceId: !Sub 'service/${Cluster}/${Service.Name}'
+      MinCapacity: 0
+      MaxCapacity: !Ref DesiredCount
+      ScheduledActions:
+        - ScheduledActionName: uat-office-hours-stop
+          Schedule: cron(0 21 ? * MON-FRI *)
+          Timezone: Asia/Kolkata
+          ScalableTargetAction: { MinCapacity: 0, MaxCapacity: 0 }
+        - ScheduledActionName: uat-office-hours-start
+          Schedule: cron(0 9 ? * MON-FRI *)
+          Timezone: Asia/Kolkata
+          ScalableTargetAction: { MinCapacity: !Ref DesiredCount, MaxCapacity: !Ref DesiredCount }
 
   # ---------- Cost guard ----------
   MonthlyBudget:

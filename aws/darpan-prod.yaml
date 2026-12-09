@@ -667,11 +667,14 @@ Resources:
       com.aws.cloudformation.Context:
         why: >-
           holds runtime/datamanager (reconciliation run files). Everything here regenerates by re-running, so no
-          backup plan and no retain; files untouched for 30 days move to Infrequent Access
+          backup plan and no retain; files untouched for 30 days move to Infrequent Access.
+          Bursting, not elastic (DAR-OPS-038): elastic bills every GB read/written (~$16/mo at ~12 GB/day);
+          bursting has no per-GB charge and its credits (50 KiB/s per GiB in Standard, ~117 GiB/day at 28 GiB)
+          left ~9x headroom on 2026-12-09. Watch BurstCreditBalance; if it trends to 0, go back to elastic.
     Properties:
       Encrypted: true
       PerformanceMode: generalPurpose
-      ThroughputMode: elastic
+      ThroughputMode: bursting
       BackupPolicy: { Status: DISABLED }
       LifecyclePolicies:
         - TransitionToIA: AFTER_30_DAYS
