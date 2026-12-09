@@ -82,8 +82,11 @@ build patch must be made in both, or the UAT image stops testing what prod runs.
 - Reverting is tracked as DAR-OPS-001. Order matters: remove `*` here (and redeploy) before or with
   the ingress fix, and only then switch UAT darpan-ui to cookie auth. The full sequence is in
   darpan-ui `docs/auth-and-cors-by-environment.md`.
-- Neither Dockerfile sets a `USER`, so both images run as root (temporary since 2026-07-02;
-  DAR-OPS-002).
+- Both images run as the non-root uid/gid 1000 (`USER 1000:1000`; prod since DAR-OPS-002, UAT since DAR-OPS-027).
+  Ownership is set in the step that creates each file, and a build-time guard fails the build if anything under
+  `/moqui-framework` or `/moqui-deploy` is left root-owned. A mounted volume must let uid 1000 write (AWS EFS access
+  points map 1000:1000; a volume with root-owned files from the 2026-07-02 root-posture images needs a one-time
+  `chown -R 1000:1000`, `fsGroup: 1000`, or `runAsUser: 0`).
 
 ## Provenance
 
