@@ -1,0 +1,629 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  The agent loops (DAR-OPS-034 Part C), in the UAT project: one arm64 image run as short ECS Fargate tasks by
+  EventBridge Scheduler (triage, logs, reads, replies, digest). State in DynamoDB, run logs in S3, secrets in
+  Secrets Manager, kill switch and dry/live mode per loop in SSM. Claude by workload identity federation through the
+  darpan-loops-claude role (no Anthropic key stored). Prod is read only through darpan-loops-prod-reader. Nothing runs
+  until SchedulesState is ENABLED and a loop's /darpan-loops/<loop>/enabled parameter is on.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: Scheduler -> ecs:RunTask (public subnet, no inbound, egress 443/465/993) -> loops task -> DynamoDB + S3 + Secrets + SSM; AssumeRole darpan-loops-claude (Claude) and the prod reader (logs)
+    must:
+      - no secret values in this file or its parameters; secrets are set by hand in Secrets Manager
+      - no client name anywhere in this file (public repo); tenants are chosen by Darpan's loop.apply.tenants setting
+      - the task role has no ecs, iam or write access outside this stack's table, bucket prefix and breaker parameters
+      - no budget of its own - the project is a linked account and cannot activate cost allocation tags, so a
+        Project-tag filter would never see spend; darpan-uat-monthly (whole project) covers it (~$8/mo expected)
+      - deploy order - this stack (ProdReaderRoleArn empty), then darpan-loops-prod-reader in prod with TaskRoleArn,
+        then update this stack with ProdReaderRoleArn, and add TaskRoleArn to darpan-loops-claude's TrustedPrincipalArns
+    ref: darpan-agent-queue/loops/run.py (_aws_env), loops/claude_auth.py, loops/switches.py, loops/state.py, loops/secrets.py
+
+Parameters:
+  ImageTag:
+    Type: String
+    Default: none
+    Description: Tag of the loops image in this stack's ECR repository (loops/build.sh tags with the git short sha).
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$'
+  SchedulesState:
+    Type: String
+    Default: DISABLED
+    AllowedValues: [ENABLED, DISABLED]
+    Description: All five schedules. Each loop also has its own SSM switch, off at create.
+  ProdReaderRoleArn:
+    Type: String
+    Default: ''
+    Description: darpan-loops-prod-reader's ReaderRoleArn (prod project). Empty until that stack exists; prod reads then fail.
+    AllowedPattern: '^$|^arn:aws:iam::\d{12}:role/[A-Za-z0-9+=,.@_/-]+$'
+  ClaudeRoleName:
+    Type: String
+    Default: darpan-loops-claude
+    Description: The role (this project) that mints Anthropic-audience tokens; stack darpan-loops-claude.
+    AllowedPattern: '^[A-Za-z0-9+=,.@_-]{1,64}$'
+  AnthropicFederationRuleId:
+    Type: String
+    Description: Anthropic workload identity federation rule id (fdrl_...).
+    AllowedPattern: '^fdrl_[A-Za-z0-9]+$'
+  AnthropicOrganizationId:
+    Type: String
+    Description: Anthropic organization id (a UUID).
+    AllowedPattern: '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$'
+  AnthropicServiceAccountId:
+    Type: String
+    Description: Anthropic service account the rule maps to (svac_...).
+    AllowedPattern: '^svac_[A-Za-z0-9]+$'
+  AnthropicWorkspaceId:
+    Type: String
+    Description: Anthropic workspace the loops spend in (wrkspc_...).
+    AllowedPattern: '^wrkspc_[A-Za-z0-9]+$'
+  UatAppStackName:
+    Type: String
+    Default: darpan-uat
+    Description: The UAT app stack; its log group is /ecs/<name>/darpan.
+    AllowedPattern: '^[A-Za-z][A-Za-z0-9-]{0,62}$'
+  UatBuildProjectName:
+    Type: String
+    Default: darpan-uat-build
+    Description: The UAT CodeBuild project; its log group is /aws/codebuild/<name>.
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9_-]{1,149}$'
+
+Conditions:
+  HasProdReader: !Not [!Equals [!Ref ProdReaderRoleArn, '']]
+
+Resources:
+  # ---------- Network: own small VPC, public subnets, no NAT, no inbound ----------
+  Vpc:
+    Type: AWS::EC2::VPC
+    Properties:
+      CidrBlock: 10.41.0.0/16
+      EnableDnsHostnames: true
+      EnableDnsSupport: true
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }, { Key: Project, Value: darpan-loops }]
+
+  InternetGateway:
+    Type: AWS::EC2::InternetGateway
+    Properties:
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }, { Key: Project, Value: darpan-loops }]
+
+  GatewayAttachment:
+    Type: AWS::EC2::VPCGatewayAttachment
+    Properties:
+      VpcId: !Ref Vpc
+      InternetGatewayId: !Ref InternetGateway
+
+  PublicSubnetA:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.41.0.0/24
+      AvailabilityZone: !Select [0, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub '${AWS::StackName}-public-a' }, { Key: Project, Value: darpan-loops }]
+
+  PublicSubnetB:
+    Type: AWS::EC2::Subnet
+    Properties:
+      VpcId: !Ref Vpc
+      CidrBlock: 10.41.1.0/24
+      AvailabilityZone: !Select [1, !GetAZs '']
+      Tags: [{ Key: Name, Value: !Sub '${AWS::StackName}-public-b' }, { Key: Project, Value: darpan-loops }]
+
+  PublicRouteTable:
+    Type: AWS::EC2::RouteTable
+    Properties:
+      VpcId: !Ref Vpc
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }, { Key: Project, Value: darpan-loops }]
+
+  PublicDefaultRoute:
+    Type: AWS::EC2::Route
+    DependsOn: GatewayAttachment
+    Properties:
+      RouteTableId: !Ref PublicRouteTable
+      DestinationCidrBlock: 0.0.0.0/0
+      GatewayId: !Ref InternetGateway
+
+  PublicSubnetARoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetA
+      RouteTableId: !Ref PublicRouteTable
+
+  PublicSubnetBRoutes:
+    Type: AWS::EC2::SubnetRouteTableAssociation
+    Properties:
+      SubnetId: !Ref PublicSubnetB
+      RouteTableId: !Ref PublicRouteTable
+
+  TaskSecurityGroup:
+    Type: AWS::EC2::SecurityGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          a NAT gateway (~$32/mo) for a task that runs minutes an hour is waste; a public IP with no inbound rule is
+          reachable by nobody. DNS goes to the VPC resolver, which security groups do not filter.
+        must: [no ingress rule, egress only 443 (HTTPS - Anthropic, Darpan, GitHub, Linear, AWS APIs), 465 (SMTPS), 993 (IMAPS)]
+    Properties:
+      GroupDescription: Agent loops task - no inbound; outbound HTTPS, SMTPS and IMAPS only
+      VpcId: !Ref Vpc
+      SecurityGroupEgress:
+        - { IpProtocol: tcp, FromPort: 443, ToPort: 443, CidrIp: 0.0.0.0/0, Description: HTTPS APIs }
+        - { IpProtocol: tcp, FromPort: 465, ToPort: 465, CidrIp: 0.0.0.0/0, Description: SMTP over TLS }
+        - { IpProtocol: tcp, FromPort: 993, ToPort: 993, CidrIp: 0.0.0.0/0, Description: IMAP over TLS }
+      Tags: [{ Key: Name, Value: !Ref AWS::StackName }, { Key: Project, Value: darpan-loops }]
+
+  # ---------- Image ----------
+  Repository:
+    Type: AWS::ECR::Repository
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: images rebuild from darpan-agent-queue (loops/build.sh), so the repo empties on stack delete
+    Properties:
+      RepositoryName: !Sub '${AWS::StackName}/loops'
+      EmptyOnDelete: true
+      ImageTagMutability: IMMUTABLE
+      ImageScanningConfiguration:
+        ScanOnPush: true
+      LifecyclePolicy:
+        LifecyclePolicyText: |
+          {"rules":[{"rulePriority":1,"description":"keep the 10 newest images",
+            "selection":{"tagStatus":"any","countType":"imageCountMoreThan","countNumber":10},
+            "action":{"type":"expire"}}]}
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  # ---------- State and run logs ----------
+  StateTable:
+    Type: AWS::DynamoDB::Table
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: seen signatures, counters, cursors and locks (loops/state.py DynamoState); retained so a stack rebuild never re-files old issues
+        must: [key names pk/sk, TTL attribute expires_at - both read by loops/state.py]
+    Properties:
+      TableName: !Sub '${AWS::StackName}'
+      BillingMode: PAY_PER_REQUEST
+      AttributeDefinitions:
+        - { AttributeName: pk, AttributeType: S }
+        - { AttributeName: sk, AttributeType: S }
+      KeySchema:
+        - { AttributeName: pk, KeyType: HASH }
+        - { AttributeName: sk, KeyType: RANGE }
+      TimeToLiveSpecification: { AttributeName: expires_at, Enabled: true }
+      PointInTimeRecoverySpecification: { PointInTimeRecoveryEnabled: true }
+      SSESpecification: { SSEEnabled: true }
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  RunsBucket:
+    Type: AWS::S3::Bucket
+    DeletionPolicy: Retain
+    UpdateReplacePolicy: Retain
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: one JSON per run (tools called, cost, outcome) - the evidence for each prod-owed tick and each digest
+    Properties:
+      PublicAccessBlockConfiguration:
+        BlockPublicAcls: true
+        BlockPublicPolicy: true
+        IgnorePublicAcls: true
+        RestrictPublicBuckets: true
+      OwnershipControls:
+        Rules: [{ ObjectOwnership: BucketOwnerEnforced }]
+      BucketEncryption:
+        ServerSideEncryptionConfiguration:
+          - ServerSideEncryptionByDefault: { SSEAlgorithm: AES256 }
+      VersioningConfiguration: { Status: Enabled }
+      LifecycleConfiguration:
+        Rules:
+          - Id: expire-runs
+            Status: Enabled
+            Prefix: runs/
+            ExpirationInDays: 90
+            NoncurrentVersionExpiration: { NoncurrentDays: 30 }
+          - Id: abort-incomplete-uploads
+            Status: Enabled
+            AbortIncompleteMultipartUpload: { DaysAfterInitiation: 1 }
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  RunsBucketPolicy:
+    Type: AWS::S3::BucketPolicy
+    Properties:
+      Bucket: !Ref RunsBucket
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: DenyInsecureTransport
+            Effect: Deny
+            Principal: '*'
+            Action: 's3:*'
+            Resource: [!GetAtt RunsBucket.Arn, !Sub '${RunsBucket.Arn}/*']
+            Condition:
+              Bool: { 'aws:SecureTransport': 'false' }
+
+  # ---------- Secrets (names fixed: loops/secrets.py reads them by name; real values set by hand) ----------
+  DarpanKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: darpan-loops/darpan-key
+      Description: The LOOP-scoped Darpan CLI key JSON (issue#LoopKey). Set by hand.
+      SecretString: set-by-hand
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  MailSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: darpan-loops/mail
+      Description: '{"smtp_host","imap_host","user","password"} for the loops mailbox. Set by hand.'
+      SecretString: set-by-hand
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  LinearKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: darpan-loops/linear-key
+      Description: API key of the Linear member the loops file issues as. Set by hand.
+      SecretString: set-by-hand
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  GithubReadSecret:
+    Type: AWS::SecretsManager::Secret
+    Properties:
+      Name: darpan-loops/github-read
+      Description: Fine-grained read-only GitHub token for the component repos (code_read). Set by hand.
+      SecretString: set-by-hand
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  MailKeySecret:
+    Type: AWS::SecretsManager::Secret
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: HMAC key of the X-Darpan-Loop header; nobody needs to know it, so it is generated, never typed
+    Properties:
+      Name: darpan-loops/mail-key
+      Description: HMAC key that marks the loops' own mail (X-Darpan-Loop). Generated.
+      GenerateSecretString:
+        PasswordLength: 64
+        ExcludePunctuation: true
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  # ---------- Switches (loops/switches.py): every loop off and dry at create ----------
+  # The breaker turns /enabled off by PutParameter; a stack update leaves a hand- or breaker-set value alone
+  # unless the value below changes.
+  TriageEnabled:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/triage/enabled, Type: String, Value: 'off', Description: on runs the loop; anything else is off }
+  TriageMode:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/triage/mode, Type: String, Value: dry, Description: live writes; anything else is a dry run }
+  LogsEnabled:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/logs/enabled, Type: String, Value: 'off', Description: on runs the loop; anything else is off }
+  LogsMode:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/logs/mode, Type: String, Value: dry, Description: live writes; anything else is a dry run }
+  ReadsEnabled:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/reads/enabled, Type: String, Value: 'off', Description: on runs the loop; anything else is off }
+  ReadsMode:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/reads/mode, Type: String, Value: dry, Description: live writes; anything else is a dry run }
+  RepliesEnabled:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/replies/enabled, Type: String, Value: 'off', Description: on runs the loop; anything else is off }
+  RepliesMode:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/replies/mode, Type: String, Value: dry, Description: 'unused - replies follow /darpan-loops/triage/mode' }
+  DigestEnabled:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/digest/enabled, Type: String, Value: 'off', Description: on runs the loop; anything else is off }
+  DigestMode:
+    Type: AWS::SSM::Parameter
+    Properties: { Name: /darpan-loops/digest/mode, Type: String, Value: dry, Description: live writes; anything else is a dry run }
+
+  # ---------- Roles ----------
+  TaskExecutionRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: pulls the image and writes container logs; secrets are read by the app itself, not injected
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      ManagedPolicyArns:
+        - !Sub 'arn:${AWS::Partition}:iam::aws:policy/service-role/AmazonECSTaskExecutionRolePolicy'
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  TaskRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: exactly the calls loops/run.py, state.py, switches.py, secrets.py and claude_auth.py make
+        must:
+          - dynamodb DeleteItem stays (lock release, state.py); without it every run leaves its lock for the TTL
+          - ssm PutParameter only on the /enabled parameters (the breaker), never /mode
+          - no ecs, iam, or s3 read
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: ecs-tasks.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+              ArnLike: { 'aws:SourceArn': !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:*' }
+      Policies:
+        - PolicyName: loops
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: State
+                Effect: Allow
+                Action: [dynamodb:GetItem, dynamodb:PutItem, dynamodb:UpdateItem, dynamodb:DeleteItem]
+                Resource: !GetAtt StateTable.Arn
+              - Sid: RunLogs
+                Effect: Allow
+                Action: s3:PutObject
+                Resource: !Sub '${RunsBucket.Arn}/runs/*'
+              - Sid: Secrets
+                Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: [!Ref DarpanKeySecret, !Ref MailSecret, !Ref LinearKeySecret, !Ref GithubReadSecret, !Ref MailKeySecret]
+              - Sid: ReadSwitches
+                Effect: Allow
+                Action: ssm:GetParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/darpan-loops/*'
+              - Sid: Breaker
+                Effect: Allow
+                Action: ssm:PutParameter
+                Resource: !Sub 'arn:${AWS::Partition}:ssm:${AWS::Region}:${AWS::AccountId}:parameter/darpan-loops/*/enabled'
+              - Sid: UatLogsAndBuilds
+                Effect: Allow
+                Action: [logs:FilterLogEvents, logs:GetLogEvents]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/${UatAppStackName}/darpan:*'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${UatBuildProjectName}:*'
+              - Sid: UatBuildResults
+                Effect: Allow
+                Action: [codebuild:ListBuildsForProject, codebuild:BatchGetBuilds]
+                Resource: !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${UatBuildProjectName}'
+              - Sid: AssumeClaudeAndProdReader
+                Effect: Allow
+                Action: sts:AssumeRole
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ClaudeRoleName}'
+                  - !If [HasProdReader, !Ref ProdReaderRoleArn, !Ref AWS::NoValue]
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  # ---------- Run ----------
+  LogGroup:
+    Type: AWS::Logs::LogGroup
+    Properties:
+      LogGroupName: !Sub '/ecs/${AWS::StackName}/loops'
+      RetentionInDays: 14
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  Cluster:
+    Type: AWS::ECS::Cluster
+    Properties:
+      ClusterSettings:
+        - Name: containerInsights
+          Value: disabled
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  TaskDefinition:
+    Type: AWS::ECS::TaskDefinition
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          the root filesystem stays writable: the Claude CLI writes its config under HOME and the code tool clones
+          into /tmp. The schedule passes the loop name as the command; the image's entrypoint is python -m loops.run.
+    Properties:
+      Family: !Sub '${AWS::StackName}-loops'
+      RequiresCompatibilities: [FARGATE]
+      NetworkMode: awsvpc
+      Cpu: '1024'
+      Memory: '2048'
+      RuntimePlatform:
+        CpuArchitecture: ARM64
+        OperatingSystemFamily: LINUX
+      ExecutionRoleArn: !GetAtt TaskExecutionRole.Arn
+      TaskRoleArn: !GetAtt TaskRole.Arn
+      ContainerDefinitions:
+        - Name: loops
+          Image: !Sub '${AWS::AccountId}.dkr.ecr.${AWS::Region}.amazonaws.com/${Repository}:${ImageTag}'
+          Essential: true
+          StopTimeout: 30
+          Environment:
+            - { Name: LOOP_TABLE, Value: !Ref StateTable }
+            - { Name: LOOP_BUCKET, Value: !Ref RunsBucket }
+            - { Name: LOOP_CLAUDE_ROLE_ARN, Value: !Sub 'arn:${AWS::Partition}:iam::${AWS::AccountId}:role/${ClaudeRoleName}' }
+            - { Name: ANTHROPIC_FEDERATION_RULE_ID, Value: !Ref AnthropicFederationRuleId }
+            - { Name: ANTHROPIC_ORGANIZATION_ID, Value: !Ref AnthropicOrganizationId }
+            - { Name: ANTHROPIC_SERVICE_ACCOUNT_ID, Value: !Ref AnthropicServiceAccountId }
+            - { Name: ANTHROPIC_WORKSPACE_ID, Value: !Ref AnthropicWorkspaceId }
+            - !If [HasProdReader, { Name: LOOP_LOGS_ROLE_ARN, Value: !Ref ProdReaderRoleArn }, !Ref AWS::NoValue]
+          LogConfiguration:
+            LogDriver: awslogs
+            Options:
+              awslogs-group: !Ref LogGroup
+              awslogs-region: !Ref AWS::Region
+              awslogs-stream-prefix: loops
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  SchedulerRole:
+    Type: AWS::IAM::Role
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: scheduler.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: run-loops-task
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: RunTheLoopsTaskOnly
+                Effect: Allow
+                Action: ecs:RunTask
+                Resource: !Sub 'arn:${AWS::Partition}:ecs:${AWS::Region}:${AWS::AccountId}:task-definition/${AWS::StackName}-loops:*'
+                Condition:
+                  ArnEquals: { 'ecs:cluster': !GetAtt Cluster.Arn }
+              - Sid: PassTheTaskRoles
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: [!GetAtt TaskRole.Arn, !GetAtt TaskExecutionRole.Arn]
+                Condition:
+                  StringEquals: { 'iam:PassedToService': ecs-tasks.amazonaws.com }
+      Tags: [{ Key: Project, Value: darpan-loops }]
+
+  TriageSchedule:
+    Type: AWS::Scheduler::Schedule
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: no retries on any schedule - the DynamoDB lock already makes a late or doubled start a no-op
+    Properties:
+      Name: !Sub '${AWS::StackName}-triage'
+      Description: Loop 1 - triage new unexplained rows (the task checks its own cursor).
+      State: !Ref SchedulesState
+      ScheduleExpression: rate(30 minutes)
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 0 }
+        EcsParameters:
+          TaskDefinitionArn: !Ref TaskDefinition
+          LaunchType: FARGATE
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: ENABLED
+              Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+              SecurityGroups: [!Ref TaskSecurityGroup]
+        Input: '{"containerOverrides":[{"name":"loops","command":["triage"]}]}'
+
+  LogsSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-logs'
+      Description: Loop 2 - new error signatures in prod and UAT logs and failed builds.
+      State: !Ref SchedulesState
+      ScheduleExpression: rate(15 minutes)
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 0 }
+        EcsParameters:
+          TaskDefinitionArn: !Ref TaskDefinition
+          LaunchType: FARGATE
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: ENABLED
+              Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+              SecurityGroups: [!Ref TaskSecurityGroup]
+        Input: '{"containerOverrides":[{"name":"loops","command":["logs"]}]}'
+
+  ReadsSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-reads'
+      Description: Loop 3 - read economy, once a day at 10:00 IST.
+      State: !Ref SchedulesState
+      ScheduleExpression: cron(0 10 * * ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 0 }
+        EcsParameters:
+          TaskDefinitionArn: !Ref TaskDefinition
+          LaunchType: FARGATE
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: ENABLED
+              Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+              SecurityGroups: [!Ref TaskSecurityGroup]
+        Input: '{"containerOverrides":[{"name":"loops","command":["reads"]}]}'
+
+  RepliesSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-replies'
+      Description: Reads Aditi's replies to the loops' questions.
+      State: !Ref SchedulesState
+      ScheduleExpression: rate(15 minutes)
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 0 }
+        EcsParameters:
+          TaskDefinitionArn: !Ref TaskDefinition
+          LaunchType: FARGATE
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: ENABLED
+              Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+              SecurityGroups: [!Ref TaskSecurityGroup]
+        Input: '{"containerOverrides":[{"name":"loops","command":["replies"]}]}'
+
+  DigestSchedule:
+    Type: AWS::Scheduler::Schedule
+    Properties:
+      Name: !Sub '${AWS::StackName}-digest'
+      Description: The morning digest, 07:45 IST.
+      State: !Ref SchedulesState
+      ScheduleExpression: cron(45 7 * * ? *)
+      ScheduleExpressionTimezone: Asia/Kolkata
+      FlexibleTimeWindow: { Mode: 'OFF' }
+      Target:
+        Arn: !GetAtt Cluster.Arn
+        RoleArn: !GetAtt SchedulerRole.Arn
+        RetryPolicy: { MaximumRetryAttempts: 0 }
+        EcsParameters:
+          TaskDefinitionArn: !Ref TaskDefinition
+          LaunchType: FARGATE
+          TaskCount: 1
+          NetworkConfiguration:
+            AwsvpcConfiguration:
+              AssignPublicIp: ENABLED
+              Subnets: [!Ref PublicSubnetA, !Ref PublicSubnetB]
+              SecurityGroups: [!Ref TaskSecurityGroup]
+        Input: '{"containerOverrides":[{"name":"loops","command":["digest"]}]}'
+
+Outputs:
+  TaskRoleArn:
+    Description: Pass to darpan-loops-prod-reader (prod) as LoopsTaskRoleArn, and add to darpan-loops-claude's TrustedPrincipalArns.
+    Value: !GetAtt TaskRole.Arn
+  RepositoryUri:
+    Description: ECR_REPO for loops/build.sh.
+    Value: !GetAtt Repository.RepositoryUri
+  ClusterName:
+    Value: !Ref Cluster
+  TaskDefinitionArn:
+    Value: !Ref TaskDefinition
+  RunTaskSubnets:
+    Description: For a hand run (aws ecs run-task ... --network-configuration).
+    Value: !Join [',', [!Ref PublicSubnetA, !Ref PublicSubnetB]]
+  RunTaskSecurityGroup:
+    Value: !Ref TaskSecurityGroup
+  StateTableName:
+    Value: !Ref StateTable
+  RunsBucketName:
+    Value: !Ref RunsBucket

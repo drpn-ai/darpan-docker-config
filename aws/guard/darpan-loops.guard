@@ -1,0 +1,59 @@
+# DAR-OPS-034 Part C: cfn-guard 3 rules for darpan-loops.yaml and darpan-loops-prod-reader.yaml.
+#   cfn-guard validate -d darpan-loops.yaml -r guard/darpan-loops.guard
+#   cfn-guard validate -d darpan-loops-prod-reader.yaml -r guard/darpan-loops.guard
+# The client-name check is not here (the denylist is private): run it beside this, from darpan-docker-config/aws,
+#   grep -i -w -f <(grep -v '^#' ../../darpan-agent-queue/denylist.txt) darpan-loops*.yaml   -> must print nothing
+
+let roles = Resources.*[ Type == 'AWS::IAM::Role' ]
+let buckets = Resources.*[ Type == 'AWS::S3::Bucket' ]
+let groups = Resources.*[ Type == 'AWS::EC2::SecurityGroup' ]
+let tables = Resources.*[ Type == 'AWS::DynamoDB::Table' ]
+
+# No role grants a bare "*" action or a service-wide "<service>:*".
+rule loops_no_wildcard_actions when %roles !empty {
+    %roles.Properties.Policies[*].PolicyDocument.Statement[*] {
+        when Effect == 'Allow' {
+            Action[*] != '*'
+            Action[*] != /:\*$/
+        }
+    }
+}
+
+# A role is assumable by one exact principal or one AWS service, never an account root.
+rule loops_no_root_trust when %roles !empty {
+    %roles.Properties.AssumeRolePolicyDocument.Statement[*] {
+        when Principal.AWS exists {
+            Principal.AWS != /:root$/
+            Principal.AWS != '*'
+        }
+    }
+}
+
+# The prod reader holds read actions only.
+rule loops_reader_is_read_only when Resources.ReaderRole exists {
+    Resources.ReaderRole.Properties.Policies[*].PolicyDocument.Statement[*].Action[*] in
+        ['logs:FilterLogEvents', 'logs:GetLogEvents', 'codebuild:ListBuildsForProject', 'codebuild:BatchGetBuilds']
+}
+
+# Buckets: all four public-access blocks, encryption, versioning.
+rule loops_bucket_private_encrypted when %buckets !empty {
+    %buckets.Properties {
+        PublicAccessBlockConfiguration.BlockPublicAcls == true
+        PublicAccessBlockConfiguration.BlockPublicPolicy == true
+        PublicAccessBlockConfiguration.IgnorePublicAcls == true
+        PublicAccessBlockConfiguration.RestrictPublicBuckets == true
+        BucketEncryption.ServerSideEncryptionConfiguration[*].ServerSideEncryptionByDefault.SSEAlgorithm exists
+        VersioningConfiguration.Status == 'Enabled'
+    }
+}
+
+# The loops task accepts no inbound traffic.
+rule loops_no_ingress when %groups !empty {
+    %groups.Properties.SecurityGroupIngress !exists
+}
+
+# State survives a stack delete or replacement.
+rule loops_state_retained when %tables !empty {
+    %tables.DeletionPolicy == 'Retain'
+    %tables.UpdateReplacePolicy == 'Retain'
+}

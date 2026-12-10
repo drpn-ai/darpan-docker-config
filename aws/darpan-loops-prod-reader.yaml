@@ -1,0 +1,78 @@
+AWSTemplateFormatVersion: '2010-09-09'
+Description: >-
+  Read-only window into the prod project for the agent loops (DAR-OPS-034 Part C): one role the loops task in the UAT
+  project assumes to read the prod app's log group, the prod build's log group and the prod build project's results.
+  It reads nothing else and writes nothing. Deploy in the prod project after the loops stack (UAT) exists, because the
+  trust names that stack's task role ARN and IAM checks a principal exists when the role is created.
+
+Metadata:
+  AWSToolsMetrics:
+    AWSAgentToolkit: aws-cloudformation@3
+  com.aws.cloudformation.Context:
+    arch: loops task role (UAT) -> sts:AssumeRole (cross-account) -> this role -> logs:FilterLogEvents/GetLogEvents + codebuild reads (prod)
+    must:
+      - the trust is one exact role ARN, never an account root or a wildcard
+      - actions are read-only and scoped to the groups and project loops/tools/logs.py lists (ACCOUNT map); the ECS Exec
+        group (/ecs/darpan-prod/exec) stays out, it holds operators' command output
+      - no ExternalId - the trusted principal is our own role in our own UAT project, not a third party serving many
+        customers, so a confused deputy cannot arise
+    ref: darpan-agent-queue/loops/tools/logs.py, darpan-docker-config/aws/darpan-loops.yaml
+
+Parameters:
+  LoopsTaskRoleArn:
+    Type: String
+    Description: The loops stack's TaskRoleArn output (UAT project). The only principal that may assume this role.
+    AllowedPattern: '^arn:aws:iam::\d{12}:role/[A-Za-z0-9+=,.@_/-]+$'
+  AppStackName:
+    Type: String
+    Default: darpan-prod
+    Description: The prod app stack; its log group is /ecs/<AppStackName>/darpan.
+    AllowedPattern: '^[A-Za-z][A-Za-z0-9-]{0,62}$'
+  BuildProjectName:
+    Type: String
+    Default: darpan-prod-build
+    Description: The prod CodeBuild project; its log group is /aws/codebuild/<BuildProjectName>.
+    AllowedPattern: '^[A-Za-z0-9][A-Za-z0-9_-]{1,149}$'
+
+Resources:
+  ReaderRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: loop 2 watches prod errors and failed prod builds without any write path into prod
+        must: [read-only actions, exact-ARN trust]
+    Properties:
+      RoleName: !Sub '${AWS::StackName}'
+      Description: Agent loops read prod app and build logs and build results. Read-only.
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: LoopsTaskRoleOnly
+            Effect: Allow
+            Principal:
+              AWS: !Ref LoopsTaskRoleArn
+            Action: sts:AssumeRole
+      Policies:
+        - PolicyName: read-prod-logs-and-builds
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Sid: ReadListedLogGroups
+                Effect: Allow
+                Action: [logs:FilterLogEvents, logs:GetLogEvents]
+                Resource:
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/${AppStackName}/darpan:*'
+                  - !Sub 'arn:${AWS::Partition}:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/codebuild/${BuildProjectName}:*'
+              - Sid: ReadListedBuildProject
+                Effect: Allow
+                Action: [codebuild:ListBuildsForProject, codebuild:BatchGetBuilds]
+                Resource: !Sub 'arn:${AWS::Partition}:codebuild:${AWS::Region}:${AWS::AccountId}:project/${BuildProjectName}'
+      Tags:
+        - { Key: Name, Value: !Sub '${AWS::StackName}' }
+        - { Key: Project, Value: darpan-loops }
+
+Outputs:
+  ReaderRoleArn:
+    Description: Pass to the loops stack (UAT) as ProdReaderRoleArn.
+    Value: !GetAtt ReaderRole.Arn
