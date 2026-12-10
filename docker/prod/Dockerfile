@@ -158,7 +158,9 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # tables, DAR-BE-311/312 data-as-config, DAR-BE-177 slice A, DAR-BE-035 Shopify product variants) moves DARPAN_REF with
 # DARPAN_HOTWAX_REF v1.8.0, SHOPIFY_DARPAN_REF v0.16.0, NETSUITE_DARPAN_REF v0.12.0 and DARPAN_AGENT_REF v0.8.0. Cut from
 # main with no UAT build (UAT's database stopped; Aditi 2026-12-10 "cut and push to prod directly"); app v4.8.0 with it.
-ARG DARPAN_REF=v3.9.0
+# 3.9.1 (hotfix on 3.9.0, contract 8 unchanged: DAR-BE-463 an insight schedule held to some weekdays, afterRunDay;
+# app v4.8.1 with DRP-232 and DRP-233) moves only DARPAN_REF; the 3.9.0 component pins below stay.
+ARG DARPAN_REF=v3.9.1
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
