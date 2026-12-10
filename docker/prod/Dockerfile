@@ -162,7 +162,7 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # app v4.8.1 with DRP-232 and DRP-233) moves only DARPAN_REF; the 3.9.0 component pins below stay.
 # 3.9.2 (hotfix on 3.9.1, contract 8 unchanged: DAR-BE-465 insights read every finding whole, records and the finding
 # document; app v4.8.2 with DRP-234) moves DARPAN_REF and DARPAN_AGENT_REF v0.8.1; the 3.9.0 component pins stay.
-ARG DARPAN_REF=v3.9.2
+ARG DARPAN_REF=v3.9.3
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -308,7 +308,7 @@ ARG DARPAN_AGENT_REF=v0.8.1
 ARG MOQUI_RULES_REF=v0.2.2
 # moqui-jexl (DAR-BE-334): tenant queries' sandbox, read step and deliveries. A darpan ref with DAR-BE-334 declares
 # depends-on moqui-jexl, so it does not start without it; older darpan refs only load it. Own jar task below.
-ARG MOQUI_JEXL_REF=v0.2.2
+ARG MOQUI_JEXL_REF=v0.2.3
 
 WORKDIR /
 
