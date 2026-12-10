@@ -154,7 +154,11 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # DARPAN_HOTWAX_REF v1.6.0, SHOPIFY_DARPAN_REF v0.14.0, NETSUITE_DARPAN_REF v0.10.0 and DARPAN_AGENT_REF v0.6.0 (see the
 # component blocks below). Cut from UAT's build uat-main-202612050821-6f553c0: framework master was e3f4ea3f (DRP-194);
 # for a byte-identical image pass --build-arg MOQUI_FRAMEWORK_REF=e3f4ea3fe9a066f8ccc4124e065e263563ac1d85 if master has moved.
-ARG DARPAN_REF=v3.8.0
+# 3.9.0 (minor, facade contract 8: deny#CliLogin removed, DAR-UI-185; DAR-UI-184 Insight/Routine, DAR-BE-461 sign-in email
+# tables, DAR-BE-311/312 data-as-config, DAR-BE-177 slice A, DAR-BE-035 Shopify product variants) moves DARPAN_REF with
+# DARPAN_HOTWAX_REF v1.8.0, SHOPIFY_DARPAN_REF v0.16.0, NETSUITE_DARPAN_REF v0.12.0 and DARPAN_AGENT_REF v0.8.0. Cut from
+# main with no UAT build (UAT's database stopped; Aditi 2026-12-10 "cut and push to prod directly"); app v4.8.0 with it.
+ARG DARPAN_REF=v3.9.0
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -244,9 +248,13 @@ ARG DARPAN_REF=v3.8.0
 # index's sources and drop the live lookup's read rows (DAR-BE-374); darpan 3.5.0's index reads nothing without them.
 # darpan v3.4.13 moves darpan-hotwax v1.3.5, shopify-darpan v0.11.3 and netsuite-darpan v0.7.2 with it: they carry the
 # order lookup's product reads and links (DAR-CLI-008 part 3), and darpan's lookup#Order finds nothing without them.
-ARG DARPAN_HOTWAX_REF=v1.7.0
-ARG SHOPIFY_DARPAN_REF=v0.15.0
-ARG NETSUITE_DARPAN_REF=v0.11.0
+# darpan v3.9.0 moves darpan-hotwax v1.8.0, shopify-darpan v0.16.0 and netsuite-darpan v0.12.0 with it (DAR-BE-177 slice
+# A): the Shopify and HotWax tenant filter rows and config-version ECAs left darpan core for their components, and
+# netsuite-darpan's connector row carries the SuiteQL template fields and lifecycle columns darpan no longer hard-codes
+# (DAR-BE-311). An older component under darpan 3.9.0 leaves those tables unfiltered. Move the four together.
+ARG DARPAN_HOTWAX_REF=v1.8.0
+ARG SHOPIFY_DARPAN_REF=v0.16.0
+ARG NETSUITE_DARPAN_REF=v0.12.0
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
 # v1.5.0's upgrade data seeds an enabled DATABASE SourceSystemConnector row whose extractService
 # names reconciliation.DatabaseExtractionServices.extract#DatabaseRecords — a service that lives
@@ -284,7 +292,8 @@ ARG MOQUI_GQL_REF=v1.2.0
 # get#AgentRunRecord; ADD_CHECK carries fixOwner (DRP-176), which darpan 3.7.0 accepts. Moves with DARPAN_REF.
 # v0.6.1 (darpan v3.7.1): Haiku briefs for the new-device and CLI sign-in emails' smile line (DAR-BE-459). Moves with
 # DARPAN_REF.
-ARG DARPAN_AGENT_REF=v0.7.0
+# v0.8.0 (darpan v3.9.0): the insight agent says insight, never query (DAR-UI-184). Moves with DARPAN_REF.
+ARG DARPAN_AGENT_REF=v0.8.0
 # moqui-rules (DAR-BE-318): the rules.* entities and services darpan calls, and the ValueChecks class Keep in Spark's
 # LIKE/normalized UDFs load at run time. darpan main depends on it compileOnly, so a darpan ref with DAR-BE-318 does
 # not even configure without it. Nothing depends on it in the build graph, so it has its own jar task below.
