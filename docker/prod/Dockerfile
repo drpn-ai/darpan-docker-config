@@ -160,7 +160,9 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # main with no UAT build (UAT's database stopped; Aditi 2026-12-10 "cut and push to prod directly"); app v4.8.0 with it.
 # 3.9.1 (hotfix on 3.9.0, contract 8 unchanged: DAR-BE-463 an insight schedule held to some weekdays, afterRunDay;
 # app v4.8.1 with DRP-232 and DRP-233) moves only DARPAN_REF; the 3.9.0 component pins below stay.
-ARG DARPAN_REF=v3.9.1
+# 3.9.2 (hotfix on 3.9.1, contract 8 unchanged: DAR-BE-465 insights read every finding whole, records and the finding
+# document; app v4.8.2 with DRP-234) moves DARPAN_REF and DARPAN_AGENT_REF v0.8.1; the 3.9.0 component pins stay.
+ARG DARPAN_REF=v3.9.2
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -295,7 +297,8 @@ ARG MOQUI_GQL_REF=v1.2.0
 # v0.6.1 (darpan v3.7.1): Haiku briefs for the new-device and CLI sign-in emails' smile line (DAR-BE-459). Moves with
 # DARPAN_REF.
 # v0.8.0 (darpan v3.9.0): the insight agent says insight, never query (DAR-UI-184). Moves with DARPAN_REF.
-ARG DARPAN_AGENT_REF=v0.8.0
+# v0.8.1 (darpan v3.9.2): the insight author names a finding's codes, records and finding document (DAR-BE-465).
+ARG DARPAN_AGENT_REF=v0.8.1
 # moqui-rules (DAR-BE-318): the rules.* entities and services darpan calls, and the ValueChecks class Keep in Spark's
 # LIKE/normalized UDFs load at run time. darpan main depends on it compileOnly, so a darpan ref with DAR-BE-318 does
 # not even configure without it. Nothing depends on it in the build graph, so it has its own jar task below.
