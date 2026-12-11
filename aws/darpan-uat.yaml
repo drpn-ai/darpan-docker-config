@@ -591,6 +591,9 @@ Resources:
             # DAR-OPS-027: UAT is a prod clone with the client tenants on it; a config import here never writes a chat
             # space's webhook, so a test run cannot post into a client's room. Prod leaves it unset (on).
             - { Name: DARPAN_IMPORT_CHAT_WEBHOOKS, Value: 'off' }
+            # DAR-BE-270: the app origin for audit emails, chat cards, CLI sign-in links and the passkey rpId (prod sets
+            # it from AppBaseUrl). Without it UAT falls back to the first allowed origin, right only by list order.
+            - { Name: DARPAN_APP_BASE_URL, Value: 'https://app-uat.drpn.ai' }
             # Moqui reads an env var named like a default-property in place of the conf value; 0 = no scheduler.
             - !If
               - SchedulerOff
