@@ -4,6 +4,12 @@
 -- Idempotent. The scheduler is off separately (SchedulerEnabled=false -> scheduled_job_check_time=0).
 
 UPDATE TENANT_CHAT_SPACE SET WEBHOOK_URL = NULL;
+-- GOOGLE_CHAT_WEBHOOK_URL was dropped on prod 2026-12-11 (DAR-BE-479). A clone from an older snapshot still has it,
+-- holding prod's real webhooks: blank it when the column exists, and count what is left either way.
+SET @scrub_old_chat = (SELECT IF(COUNT(*) > 0, 'UPDATE TENANT_CHAT_SPACE SET GOOGLE_CHAT_WEBHOOK_URL = NULL', 'DO 0') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'TENANT_CHAT_SPACE' AND COLUMN_NAME = 'GOOGLE_CHAT_WEBHOOK_URL');
+PREPARE scrub_old_chat FROM @scrub_old_chat; EXECUTE scrub_old_chat; DEALLOCATE PREPARE scrub_old_chat;
+SET @count_old_chat = (SELECT IF(COUNT(*) > 0, 'SELECT ''old chat webhook column'' AS what, COUNT(*) AS n FROM TENANT_CHAT_SPACE WHERE GOOGLE_CHAT_WEBHOOK_URL IS NOT NULL', 'SELECT ''old chat webhook column'' AS what, 0 AS n') FROM information_schema.COLUMNS WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = 'TENANT_CHAT_SPACE' AND COLUMN_NAME = 'GOOGLE_CHAT_WEBHOOK_URL');
+PREPARE count_old_chat FROM @count_old_chat; EXECUTE count_old_chat; DEALLOCATE PREPARE count_old_chat;
 UPDATE TENANT_NOTIFICATION_SETTING SET GOOGLE_CHAT_WEBHOOK_URL = NULL;
 UPDATE SLACK_WORKSPACE_INSTALL SET BOT_ACCESS_TOKEN = NULL, IS_ACTIVE = 'N';
 DELETE FROM DARPAN_SETTING WHERE SETTING_KEY IN ('errors.chat.webhookUrl', 'feedback.chat.webhookUrl');
