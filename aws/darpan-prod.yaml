@@ -1127,9 +1127,13 @@ Resources:
           sets. SizeRestrictions_BODY only COUNTs: it blocks any body over 8 KB, and Darpan legitimately sends far
           more inside JSON-RPC bodies (the Diff page reads an uploaded CSV/JSON file and posts its text, the JSON
           Schema wizard posts a whole schema, config transfer posts a whole bundle). The other body rules inspect
-          only the first 8 KB of those bodies (an ALB's fixed inspection limit) and let the rest through
+          only the first 8 KB of those bodies (an ALB's fixed inspection limit) and let the rest through.
+          JavaDeserializationRCE_BODY only COUNTs too: /rpc/json parses JSON and never deserializes Java objects, and
+          the 30-day count soak (DAR-OPS-040, 2026-12-11) found its only hits on real traffic were the CLI's
+          publish#ProductKnowledge (2026-12-01); its URI, header and query-string siblings still block
         must:
           - SizeRestrictions_BODY stays COUNT while uploads travel inside JSON bodies
+          - JavaDeserializationRCE_BODY stays COUNT while product knowledge is published inside a JSON-RPC body
           - health checks bypass the WAF (the ALB probes the target directly), so a WAF mistake shows as client 403s,
             not as a task replacement; read the WAF log before raising or relaxing anything
     Properties:
@@ -1161,7 +1165,12 @@ Resources:
           Priority: 2
           OverrideAction: !If [WafBlock, { None: {} }, { Count: {} }]
           Statement:
-            ManagedRuleGroupStatement: { VendorName: AWS, Name: AWSManagedRulesKnownBadInputsRuleSet }
+            ManagedRuleGroupStatement:
+              VendorName: AWS
+              Name: AWSManagedRulesKnownBadInputsRuleSet
+              RuleActionOverrides:
+                - Name: JavaDeserializationRCE_BODY
+                  ActionToUse: { Count: {} }
           VisibilityConfig: { SampledRequestsEnabled: true, CloudWatchMetricsEnabled: true, MetricName: aws-known-bad-inputs }
         - Name: aws-common
           Priority: 3
