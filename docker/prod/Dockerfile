@@ -164,7 +164,9 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # document; app v4.8.2 with DRP-234) moves DARPAN_REF and DARPAN_AGENT_REF v0.8.1; the 3.9.0 component pins stay.
 # 3.9.4 (hotfix on 3.9.3, contract 8 unchanged: DRP-236 Re-check all at most 100 orders a run; DAR-BE-467 the feedback
 # agent reads a finding's feedback note) moves DARPAN_REF and DARPAN_AGENT_REF v0.8.2; the other pins stay.
-ARG DARPAN_REF=v3.9.4
+# 3.9.5 (hotfix on 3.9.4, contract 8 unchanged: DAR-BE-476 an audit re-checks its ended periods' open findings each
+# morning, as far back as set; DAR-BE-474 a fix line names a list's items) moves only DARPAN_REF; the other pins stay.
+ARG DARPAN_REF=v3.9.5
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
