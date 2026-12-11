@@ -1393,18 +1393,35 @@ Resources:
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
 
-  Target5xxAlarm:
+  ServerErrorMetricFilter:
+    Type: AWS::Logs::MetricFilter
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          Moqui answers every input error (a blank required field) with HTTP 500, so HTTPCode_Target_5XX_Count
+          mixes bad input with real failures and paged on 2026-12-11 with nothing broken (DAR-OPS-042). These
+          three lines are the ones Moqui logs only when a request's code threw: JSON-RPC, service REST, entity REST.
+          AuthenticationRequiredException is left out: an expired sign-in polling a list throws it through the same
+          line (all 30 matches in the 7 days before 2026-12-11 were that; with it left out the pattern matched 0)
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '{ (($.message = "Error calling service*") || ($.message = "Error thrown in Service REST API (500)*") || ($.message = "General error in entity REST*")) && ($.message != "*AuthenticationRequiredException*") }'
+      MetricTransformations:
+        - MetricNamespace: !Sub 'Darpan/${AWS::StackName}'
+          MetricName: ServerErrors
+          MetricValue: '1'
+          DefaultValue: 0
+
+  ServerErrorAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Moqui answered more than 25 server errors in 5 minutes
-      Namespace: AWS/ApplicationELB
-      MetricName: HTTPCode_Target_5XX_Count
-      Dimensions:
-        - { Name: LoadBalancer, Value: !GetAtt LoadBalancer.LoadBalancerFullName }
+      AlarmDescription: Darpan requests failed with a thrown error (not an input error or expired sign-in) 3 or more times in 5 minutes
+      Namespace: !Sub 'Darpan/${AWS::StackName}'
+      MetricName: ServerErrors
       Statistic: Sum
       Period: 300
       EvaluationPeriods: 1
-      Threshold: 25
+      Threshold: 2
       ComparisonOperator: GreaterThanThreshold
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
@@ -1631,10 +1648,11 @@ Resources:
               "title": "Server errors (5xx per 5 min)", "region": "${AWS::Region}", "view": "timeSeries", "period": 300,
               "metrics": [
                 ["AWS/ApplicationELB", "HTTPCode_Target_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "Sum", "label": "Moqui 5xx"}],
-                ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "Sum", "label": "Load balancer 5xx"}]
+                ["AWS/ApplicationELB", "HTTPCode_ELB_5XX_Count", "LoadBalancer", "${LoadBalancer.LoadBalancerFullName}", {"stat": "Sum", "label": "Load balancer 5xx"}],
+                ["Darpan/${AWS::StackName}", "ServerErrors", {"stat": "Sum", "label": "Thrown errors (ServerErrorAlarm)"}]
               ],
               "yAxis": {"left": {"min": 0}},
-              "annotations": {"horizontal": [{"value": 25, "label": "5xx alarms"}]}}},
+              "annotations": {"horizontal": [{"value": 25, "label": "Elb5xxAlarm"}, {"value": 2, "label": "ServerErrorAlarm"}]}}},
             {"type": "metric", "x": 16, "y": 6, "width": 8, "height": 6, "properties": {
               "title": "Response time (s)", "region": "${AWS::Region}", "view": "timeSeries", "period": 300,
               "metrics": [
