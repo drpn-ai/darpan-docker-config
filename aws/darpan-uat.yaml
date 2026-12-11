@@ -588,6 +588,9 @@ Resources:
             - { Name: webapp_client_ip_header, Value: X-Forwarded-For }
             - { Name: DARPAN_LOAD_UPGRADE_DATA, Value: 'Y' }
             - { Name: DARPAN_UPGRADE_DATA_TYPES, Value: !Ref UpgradeDataTypes }
+            # DAR-OPS-027: UAT is a prod clone with the client tenants on it; a config import here never writes a chat
+            # space's webhook, so a test run cannot post into a client's room. Prod leaves it unset (on).
+            - { Name: DARPAN_IMPORT_CHAT_WEBHOOKS, Value: 'off' }
             # Moqui reads an env var named like a default-property in place of the conf value; 0 = no scheduler.
             - !If
               - SchedulerOff
