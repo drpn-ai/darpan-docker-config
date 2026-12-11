@@ -166,7 +166,10 @@ ARG MOQUI_SFTP_REF=v1.0.3
 # agent reads a finding's feedback note) moves DARPAN_REF and DARPAN_AGENT_REF v0.8.2; the other pins stay.
 # 3.9.5 (hotfix on 3.9.4, contract 8 unchanged: DAR-BE-476 an audit re-checks its ended periods' open findings each
 # morning, as far back as set; DAR-BE-474 a fix line names a list's items) moves only DARPAN_REF; the other pins stay.
-ARG DARPAN_REF=v3.9.5
+# 3.10.0 (contract 9: get#ServerInfo drops serverInfo.sqlReadOnlyConfigured, DAR-ADMIN-017; app v4.8.8, admin app e0fe73a)
+# moves DARPAN_REF, DARPAN_HOTWAX_REF v1.9.0 (see below) and DARPAN_AGENT_REF v0.8.3 (run triage says 'is set' / 'is blank',
+# DAR-OPS-034); the other pins stay.
+ARG DARPAN_REF=v3.10.0
 # darpan v3.3.1 (hotfix, tagged off main: v3.3.0 + a run's reads ask for its conclusion tree's fields, DAR-CLIENT-006)
 # moves only DARPAN_REF; the 3.3.0 note stands for the rest.
 # darpan v3.3.0 (minor, facade contract 4: 33 methods added; emails, settings, jobs, retention, mascot words and the
@@ -260,7 +263,10 @@ ARG DARPAN_REF=v3.9.5
 # A): the Shopify and HotWax tenant filter rows and config-version ECAs left darpan core for their components, and
 # netsuite-darpan's connector row carries the SuiteQL template fields and lifecycle columns darpan no longer hard-codes
 # (DAR-BE-311). An older component under darpan 3.9.0 leaves those tables unfiltered. Move the four together.
-ARG DARPAN_HOTWAX_REF=v1.8.0
+# darpan v3.10.0 moves darpan-hotwax v1.9.0 with it (DAR-BE-308 T3/T4): darpan-hotwax's OmsGqlSharedPacer implements darpan's
+# darpan.datasource.PacedTurn (absent before 3.10.0) and its definitions declare limits.sharedPacing and read by change,
+# which only darpan 3.10.0 reads. Move the two together.
+ARG DARPAN_HOTWAX_REF=v1.9.0
 ARG SHOPIFY_DARPAN_REF=v0.16.0
 ARG NETSUITE_DARPAN_REF=v0.12.0
 # Added for v1.5.0. This image did not carry database-darpan before, while the UAT Dockerfile did.
@@ -304,7 +310,7 @@ ARG MOQUI_GQL_REF=v1.2.0
 # v0.8.1 (darpan v3.9.2): the insight author names a finding's codes, records and finding document (DAR-BE-465).
 # v0.8.2 (darpan v3.9.4): FeedbackTriageWriter, triage#Feedback for a finding's feedback note (DAR-BE-467). Moves with
 # DARPAN_REF.
-ARG DARPAN_AGENT_REF=v0.8.2
+ARG DARPAN_AGENT_REF=v0.8.3
 # moqui-rules (DAR-BE-318): the rules.* entities and services darpan calls, and the ValueChecks class Keep in Spark's
 # LIKE/normalized UDFs load at run time. darpan main depends on it compileOnly, so a darpan ref with DAR-BE-318 does
 # not even configure without it. Nothing depends on it in the build graph, so it has its own jar task below.
