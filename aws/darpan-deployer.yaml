@@ -164,6 +164,19 @@ Resources:
             Effect: Allow
             Action: sts:GetWebIdentityToken
             Resource: '*'
+          # DAR-OPS-044 (R-59): the budget action's role may stop the app database through SSM's AWS-StopRdsInstance,
+          # and nothing else. The stop runs only when Aditi approves it (ApprovalModel MANUAL on prod).
+          - Sid: BudgetStopDatabase
+            Effect: Allow
+            Action: [rds:StopDBInstance, rds:DescribeDBInstances]
+            Resource: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:db:${AppStackName}-database-*'
+          - Sid: BudgetStopDatabaseAutomation
+            Effect: Allow
+            Action: ssm:StartAutomationExecution
+            Resource:
+              - !Sub 'arn:aws:ssm:${AWS::Region}:*:document/AWS-StopRdsInstance'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:*:automation-definition/AWS-StopRdsInstance:*'
+              - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:automation-execution/*'
 
   DeployRole:
     Type: AWS::IAM::Role
@@ -394,7 +407,7 @@ Resources:
               # (same reason as ReadAuditResources).
               - Sid: ReadSecurityAlertResources
                 Effect: Allow
-                Action: [lambda:GetFunction, lambda:GetPolicy, events:DescribeRule, guardduty:GetDetector, guardduty:ListDetectors]
+                Action: [lambda:GetFunction, lambda:GetPolicy, events:DescribeRule, guardduty:GetDetector, guardduty:ListDetectors, budgets:DescribeBudgetAction]
                 Resource: '*'
               - Sid: ReadSecurityAlertRoles
                 Effect: Allow
@@ -402,6 +415,7 @@ Resources:
                 Resource:
                   - !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-TrailToLogsRole-*'
                   - !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-AlertChatRole-*'
+                  - !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-BudgetStopRole-*'
 
   InfraChangeRole:
     Type: AWS::IAM::Role
@@ -671,6 +685,12 @@ Resources:
                 Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-AlertChatRole-*'
                 Condition:
                   StringEquals: { 'iam:PassedToService': lambda.amazonaws.com }
+              - Sid: PassBudgetStopRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-BudgetStopRole-*'
+                Condition:
+                  StringEquals: { 'iam:PassedToService': budgets.amazonaws.com }
               # ${AppStackName}-* also matches this deployer stack's own roles (darpan-prod-deployer-*).
               - Sid: NeverTheDeployerRoles
                 Effect: Deny

@@ -682,6 +682,67 @@ Resources:
         - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
 
+  BudgetStopRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          DAR-OPS-044 (R-59): the spend limit that paused the project went when advanced features were activated. The
+          budget action below runs as this role; it can only start AWS-StopRdsInstance on the UAT database
+        must: [trusted by budgets.amazonaws.com from this account only]
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: budgets.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: stop-uat-database
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: rds:StopDBInstance
+                Resource: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:db:${Database}'
+                Condition:
+                  ForAnyValue:StringEquals: { 'aws:CalledVia': ssm.amazonaws.com }
+              - Effect: Allow
+                Action: rds:DescribeDBInstances
+                Resource: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:db:${Database}'
+              - Effect: Allow
+                Action: ssm:StartAutomationExecution
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:*:document/AWS-StopRdsInstance'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:*:automation-definition/AWS-StopRdsInstance:*'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:automation-execution/*'
+
+  BudgetStopDatabaseAction:
+    Type: AWS::Budgets::BudgetsAction
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          DAR-OPS-044 (R-59, Aditi 2026-12-12): at 100% of the monthly budget, actual spend, AWS stops the UAT
+          database by itself and emails AlertEmail. UAT is down until someone starts the database (RDS also starts it
+          by itself after 7 days). Aditi kept the budget at $80 knowing the December forecast is above it
+        must: [ApprovalModel AUTOMATIC, never copied to prod without MANUAL]
+    Properties:
+      BudgetName: !Ref MonthlyBudget
+      NotificationType: ACTUAL
+      ActionType: RUN_SSM_DOCUMENTS
+      ActionThreshold: { Type: PERCENTAGE, Value: 100 }
+      ApprovalModel: AUTOMATIC
+      ExecutionRoleArn: !GetAtt BudgetStopRole.Arn
+      Definition:
+        SsmActionDefinition:
+          Subtype: STOP_RDS_INSTANCES
+          Region: !Ref AWS::Region
+          InstanceIds: [!Ref Database]
+      Subscribers:
+        - { Type: EMAIL, Address: !Ref AlertEmail }
+
 Outputs:
   BaseUrl:
     Value: !If

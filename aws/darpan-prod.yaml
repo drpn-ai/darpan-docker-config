@@ -3,7 +3,7 @@ Description: >-
   Darpan production on Darpan's own AWS project (DAR-OPS-006): one Moqui backend on ECS Fargate ARM64 behind an
   HTTPS ALB, single-AZ RDS MySQL 8.4, EFS for runtime/datamanager run files. Derived from darpan-uat.yaml and kept
   deliberately small: a NAT instance (not a NAT Gateway) for one fixed outbound IP, no OpenSearch, no Multi-AZ. The SOC 2
-  audit layer (DAR-OPS-018) is single-Region: CloudTrail, VPC flow logs, ALB access logs, a regional WAF, ECS Exec
+  audit layer (DAR-OPS-018) is single-Region except the trail (all Regions since DAR-OPS-044): CloudTrail, VPC flow logs, ALB access logs, a regional WAF, ECS Exec
   session logs, a year of log retention. Configuration arrives by the admin app's config transfer (credentials sealed to this instance), not by a
   database dump, so run history is regenerated here.
 
@@ -914,18 +914,18 @@ Resources:
     Metadata:
       com.aws.cloudformation.Context:
         why: >-
-          management events (every control-plane call: IAM, ECS, RDS, CloudFormation, Secrets Manager reads) in this
-          Region, with digest files so tampering is detectable. Single-Region on purpose (the new AWS experience allows
-          one Region). The first management-event trail in a Region is free; no data events (per-request cost)
+          management events (every control-plane call: IAM, ECS, RDS, CloudFormation, Secrets Manager reads), with
+          digest files so tampering is detectable. All Regions since DAR-OPS-044 (R-58): IAM, STS and console sign-in
+          (root included) are recorded as us-east-1 events, which a single-Region trail here never received, so the
+          security alarms could not see them. The project's managed SCP permits only us-east-1, us-west-2 and this
+          Region; the other Regions add nothing. Still the first management-event trail, so still free; no data events
         must:
-          - IsMultiRegionTrail false
-          - global-service events (IAM, STS, console sign-in) are recorded as us-east-1 events, so this trail may miss
-            some of them; the 90-day Event history still has them. A multi-Region trail is not available here
+          - IsMultiRegionTrail true (else IAM changes and root sign-ins reach no alarm)
     Properties:
       TrailName: !Sub '${AWS::StackName}-trail'
       S3BucketName: !Ref TrailBucket
       IsLogging: true
-      IsMultiRegionTrail: false
+      IsMultiRegionTrail: true
       IncludeGlobalServiceEvents: true
       EnableLogFileValidation: true
       CloudWatchLogsLogGroupArn: !GetAtt TrailLogGroup.Arn
@@ -2230,6 +2230,68 @@ Resources:
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
         - Notification: { NotificationType: FORECASTED, ComparisonOperator: GREATER_THAN, Threshold: 100, ThresholdType: PERCENTAGE }
           Subscribers: [{ SubscriptionType: EMAIL, Address: !Ref AlertEmail }]
+
+  BudgetStopRole:
+    Type: AWS::IAM::Role
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          DAR-OPS-044 (R-59): the spend limit that paused the project went when advanced features were activated. The
+          budget action below runs as this role; it can only start AWS-StopRdsInstance on the app database
+        must: [AppRoleBoundary, trusted by budgets.amazonaws.com from this account only]
+    Properties:
+      PermissionsBoundary: !Sub 'arn:aws:iam::${AWS::AccountId}:policy/${RoleBoundaryPolicyName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: budgets.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: stop-app-database
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: rds:StopDBInstance
+                Resource: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:db:${Database}'
+                Condition:
+                  ForAnyValue:StringEquals: { 'aws:CalledVia': ssm.amazonaws.com }
+              - Effect: Allow
+                Action: rds:DescribeDBInstances
+                Resource: !Sub 'arn:aws:rds:${AWS::Region}:${AWS::AccountId}:db:${Database}'
+              - Effect: Allow
+                Action: ssm:StartAutomationExecution
+                Resource:
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:*:document/AWS-StopRdsInstance'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:*:automation-definition/AWS-StopRdsInstance:*'
+                  - !Sub 'arn:aws:ssm:${AWS::Region}:${AWS::AccountId}:automation-execution/*'
+
+  BudgetStopDatabaseAction:
+    Type: AWS::Budgets::BudgetsAction
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          DAR-OPS-044 (R-59, Aditi 2026-12-12): at 100% of the monthly budget, actual spend, AWS emails AlertEmail and
+          WAITS: the database stops only when Aditi approves it in the Budgets console, because a stop takes prod
+          down for every tenant. RDS starts a stopped instance again by itself after 7 days
+        must: [ApprovalModel MANUAL]
+    Properties:
+      BudgetName: !Ref MonthlyBudget
+      NotificationType: ACTUAL
+      ActionType: RUN_SSM_DOCUMENTS
+      ActionThreshold: { Type: PERCENTAGE, Value: 100 }
+      ApprovalModel: MANUAL
+      ExecutionRoleArn: !GetAtt BudgetStopRole.Arn
+      Definition:
+        SsmActionDefinition:
+          Subtype: STOP_RDS_INSTANCES
+          Region: !Ref AWS::Region
+          InstanceIds: [!Ref Database]
+      Subscribers:
+        - { Type: EMAIL, Address: !Ref AlertEmail }
 
 Outputs:
   BaseUrl:
