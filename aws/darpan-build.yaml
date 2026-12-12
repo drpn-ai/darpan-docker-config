@@ -3,15 +3,19 @@ Description: >-
   Darpan image builder (DAR-OPS-006): one CodeBuild project (ARM64, privileged Docker) that builds the backend
   image from the public darpan-docker-config repo at a given commit and pushes it to this project's ECR repo,
   so deploys stop uploading ~1.4 GB from a laptop. aws/deploy.sh starts it with --builder codebuild. It only
-  builds and pushes: rolling the ECS service stays in deploy.sh's reviewed change set.
+  builds and pushes: rolling the ECS service stays in deploy.sh's reviewed change set. Optionally (UAT, DAR-OPS-034) a
+  second project builds the darpan-loops image from the private darpan-agent-queue repo through a GitHub App
+  connection, so the loops image stops being pushed from a laptop too.
 
 Metadata:
   AWSToolsMetrics:
     AWSAgentToolkit: aws-cloudformation@3
   com.aws.cloudformation.Context:
     must:
-      - builds only from public repos (no GitHub credentials anywhere in this stack)
-      - role may push to the one ECR repo named by EcrRepositoryName, nothing else
+      - the backend builds only from public repos; the one private source (darpan-agent-queue, loops project only) is
+        read through a CodeConnections GitHub App connection, so no GitHub token or password is stored anywhere
+      - the loops resources exist only where LoopsEcrRepositoryName is set (UAT); prod leaves it empty
+      - each role may push to its one ECR repo (EcrRepositoryName, LoopsEcrRepositoryName), nothing else
       - no secrets or client names in this file (the repo is public)
     ref: darpan-docker-config/aws/deploy.sh, darpan-docker-config/aws/darpan-prod.yaml
 
@@ -34,6 +38,26 @@ Parameters:
     AllowedValues: [90, 180, 365, 400, 545, 731]
     Description: >-
       Build log retention (DAR-OPS-018, SOC 2): a year of build history shows which commits went into which image.
+  LoopsEcrRepositoryName:
+    Type: String
+    Default: ''
+    Description: >-
+      DAR-OPS-034: the darpan-loops ECR repo (darpan-loops/loops, made by the darpan-loops stack). Empty = no loops
+      resources (prod). Set alone, it makes only the GitHub connection, PENDING until it is approved in the console.
+  LoopsSourceRepoUrl:
+    Type: String
+    Default: https://github.com/drpn-ai/darpan-agent-queue.git
+  LoopsConnectionReady:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      'true' once the connection is AVAILABLE (approved in the console, GitHub App granted darpan-agent-queue only):
+      then the loops log group, role and project are made. A project cannot use a PENDING connection.
+
+Conditions:
+  HasLoops: !Not [!Equals [!Ref LoopsEcrRepositoryName, '']]
+  LoopsBuildable: !And [!Condition HasLoops, !Equals [!Ref LoopsConnectionReady, 'true']]
 
 Resources:
   BuildLogGroup:
@@ -161,8 +185,139 @@ Resources:
                 - docker push --quiet "$REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
                 - echo "pushed $REGISTRY/$ECR_REPOSITORY:$IMAGE_TAG"
 
+  LoopsGitHubConnection:
+    Type: AWS::CodeConnections::Connection
+    Condition: HasLoops
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          GitHub App connection for the private darpan-agent-queue repo: AWS holds the App's short-lived tokens, the
+          stack holds no credential. Made PENDING; approved once in Developer Tools > Settings > Connections, where the
+          App is granted only darpan-agent-queue.
+    Properties:
+      ConnectionName: !Sub '${AWS::StackName}-loops-gh'
+      ProviderType: GitHub
+
+  LoopsBuildLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: LoopsBuildable
+    Properties:
+      LogGroupName: !Sub '/aws/codebuild/${AWS::StackName}-loops'
+      RetentionInDays: !Ref LogRetentionDays
+
+  LoopsBuildRole:
+    Type: AWS::IAM::Role
+    Condition: LoopsBuildable
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: read the one repo through the one connection, push to the one loops ECR repo, write its own logs
+    Properties:
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: codebuild.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: read-source-push-image-and-log
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [codeconnections:GetConnection, codeconnections:GetConnectionToken]
+                Resource: !Ref LoopsGitHubConnection
+              - Effect: Allow
+                Action: ecr:GetAuthorizationToken
+                Resource: '*'
+              - Effect: Allow
+                Action:
+                  - ecr:BatchCheckLayerAvailability
+                  - ecr:BatchGetImage
+                  - ecr:GetDownloadUrlForLayer
+                  - ecr:InitiateLayerUpload
+                  - ecr:UploadLayerPart
+                  - ecr:CompleteLayerUpload
+                  - ecr:PutImage
+                Resource: !Sub 'arn:aws:ecr:${AWS::Region}:${AWS::AccountId}:repository/${LoopsEcrRepositoryName}'
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${LoopsBuildLogGroup.Arn}:*'
+
+  LoopsImageBuild:
+    Type: AWS::CodeBuild::Project
+    Condition: LoopsBuildable
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          The same checks as darpan-agent-queue/loops/build.sh (imports, the darpan CLI, a run with no loop name
+          refused), then a push of IMAGE_TAG (default: the commit's short id). Start it with --source-version <sha>.
+        must: [PrivilegedMode true (docker build), ConcurrentBuildLimit 1, no source webhook (builds start by hand)]
+    Properties:
+      Name: !Sub '${AWS::StackName}-loops'
+      Description: Build + push the darpan-loops image from darpan-agent-queue (DAR-OPS-034)
+      ServiceRole: !GetAtt LoopsBuildRole.Arn
+      ConcurrentBuildLimit: 1
+      TimeoutInMinutes: 30
+      QueuedTimeoutInMinutes: 30
+      Artifacts: { Type: NO_ARTIFACTS }
+      LogsConfig:
+        CloudWatchLogs: { Status: ENABLED, GroupName: !Ref LoopsBuildLogGroup }
+      Environment:
+        Type: ARM_CONTAINER
+        ComputeType: BUILD_GENERAL1_SMALL
+        Image: aws/codebuild/amazonlinux-aarch64-standard:3.0
+        PrivilegedMode: true
+        EnvironmentVariables:
+          - { Name: ECR_REPOSITORY, Value: !Ref LoopsEcrRepositoryName }
+          - { Name: IMAGE_TAG, Value: '' }
+      Source:
+        Type: GITHUB
+        Location: !Ref LoopsSourceRepoUrl
+        GitCloneDepth: 1
+        Auth:
+          Type: CODECONNECTIONS
+          Resource: !Ref LoopsGitHubConnection
+        BuildSpec: |
+          version: 0.2
+          env:
+            shell: bash
+          phases:
+            pre_build:
+              commands:
+                - set -euo pipefail
+                - echo "TAG=${IMAGE_TAG:-${CODEBUILD_RESOLVED_SOURCE_VERSION:0:7}}" > /tmp/build.env
+                - echo "REGISTRY=$(aws sts get-caller-identity --query Account --output text).dkr.ecr.$AWS_REGION.amazonaws.com" >> /tmp/build.env
+                - source /tmp/build.env && aws ecr get-login-password | docker login --username AWS --password-stdin "$REGISTRY"
+            build:
+              commands:
+                - set -euo pipefail
+                - source /tmp/build.env
+                - export DOCKER_BUILDKIT=1
+                - >-
+                  docker build -f loops/Dockerfile
+                  --label org.opencontainers.image.revision="$CODEBUILD_RESOLVED_SOURCE_VERSION"
+                  -t "$REGISTRY/$ECR_REPOSITORY:$TAG" .
+                - docker run --rm --entrypoint python "$REGISTRY/$ECR_REPOSITORY:$TAG" -c "import loops.run, claude_agent_sdk, boto3; print('imports ok')"
+                - docker run --rm --entrypoint sh "$REGISTRY/$ECR_REPOSITORY:$TAG" -c "command -v darpan && node --version"
+                - if docker run --rm "$REGISTRY/$ECR_REPOSITORY:$TAG" >/dev/null 2>&1; then echo "no loop name must be a usage error"; exit 1; fi
+            post_build:
+              commands:
+                - set -euo pipefail
+                - source /tmp/build.env
+                - test "$CODEBUILD_BUILD_SUCCEEDING" = 1
+                - docker push --quiet "$REGISTRY/$ECR_REPOSITORY:$TAG"
+                - echo "pushed $REGISTRY/$ECR_REPOSITORY:$TAG ($CODEBUILD_RESOLVED_SOURCE_VERSION)"
+
 Outputs:
   ProjectName:
     Value: !Ref ImageBuild
   LogGroupName:
     Value: !Ref BuildLogGroup
+  LoopsConnectionArn:
+    Condition: HasLoops
+    Value: !Ref LoopsGitHubConnection
+  LoopsProjectName:
+    Condition: LoopsBuildable
+    Value: !Ref LoopsImageBuild
