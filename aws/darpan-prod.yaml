@@ -1428,7 +1428,16 @@ Resources:
       com.aws.cloudformation.Context:
         why: 10 minutes so an ordinary deploy (old task stops, new one boots) does not page
     Properties:
-      AlarmDescription: Darpan has had no healthy task behind the load balancer for 10 minutes
+      AlarmDescription: !Sub |-
+        Darpan has had no healthy task behind the load balancer for 10 minutes
+        Means: the API is down for every tenant.
+        1. Open the ECS service: is a task starting, crash-looping or stopped?
+        2. Read the last errors before it stopped (logs link).
+        3. If a deploy just ran, roll back to the previous image (/darpan-aws-deploy).
+        4. Down for more than 4 hours: tell tenants (incident plan, section 6).
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /ERROR|Exception|OutOfMemory/ | sort @timestamp desc | limit 100
+        Open ECS service: https://${AWS::Region}.console.aws.amazon.com/ecs/v2/clusters/${Cluster}/services/${Service.Name}/health?region=${AWS::Region}
       Namespace: AWS/ApplicationELB
       MetricName: HealthyHostCount
       Dimensions:
@@ -1465,7 +1474,14 @@ Resources:
   ServerErrorAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Darpan requests failed with a thrown error (not an input error or expired sign-in) 3 or more times in 5 minutes
+      AlarmDescription: !Sub |-
+        Darpan requests failed with a thrown error (not an input error or expired sign-in) 3 or more times in 5 minutes
+        Means: some requests are failing; tenants may see errors.
+        1. Read the errors (logs link).
+        2. Same error right after a deploy: roll back. A partner API failing: check that partner's status.
+        3. Errors steady for 30 minutes: open a SEV2.
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /ERROR|Exception|OutOfMemory/ | sort @timestamp desc | limit 100
       Namespace: !Sub 'Darpan/${AWS::StackName}'
       MetricName: ServerErrors
       Statistic: Sum
@@ -1483,7 +1499,15 @@ Resources:
       com.aws.cloudformation.Context:
         why: heap is capped at 6 GB of 8, so steady 92%+ means native memory is near the cgroup limit (OOM kill next)
     Properties:
-      AlarmDescription: Darpan task memory above 92% for 10 minutes
+      AlarmDescription: !Sub |-
+        Darpan task memory above 92% for 10 minutes
+        Means: the task may be killed for memory; runs in flight would fail.
+        1. Check which runs are active (a large audit or sync is the usual cause).
+        2. Still climbing with no run active: restart the task (/darpan-aws-deploy --restart) after checking no runs are live.
+        3. Repeats: raise task memory by a reviewed change set.
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /ERROR|Exception|OutOfMemory/ | sort @timestamp desc | limit 100
+        Open ECS service: https://${AWS::Region}.console.aws.amazon.com/ecs/v2/clusters/${Cluster}/services/${Service.Name}/health?region=${AWS::Region}
       Namespace: AWS/ECS
       MetricName: MemoryUtilization
       Dimensions:
@@ -1507,7 +1531,15 @@ Resources:
           two and fall back, so the 1-minute Maximum is noise; over 14 days (2026-11-07..21) the 5-minute Average never
           passed 90% and passed 70% once, so 80% for three periods would have fired zero times (DAR-OPS-023)
     Properties:
-      AlarmDescription: Darpan task CPU averaged above 80% for 15 minutes
+      AlarmDescription: !Sub |-
+        Darpan task CPU averaged above 80% for 15 minutes
+        Means: the API is slow; runs take longer.
+        1. Check which runs are active.
+        2. Sustained with no run active: read the logs for a loop or a stuck job.
+        3. Repeats: raise task CPU by a reviewed change set.
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /ERROR|Exception|OutOfMemory/ | sort @timestamp desc | limit 100
+        Open ECS service: https://${AWS::Region}.console.aws.amazon.com/ecs/v2/clusters/${Cluster}/services/${Service.Name}/health?region=${AWS::Region}
       Namespace: AWS/ECS
       MetricName: CPUUtilization
       Dimensions:
@@ -1525,7 +1557,15 @@ Resources:
   DbCpuAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Darpan MySQL CPU above 80% for 15 minutes (burstable credits draining)
+      AlarmDescription: !Sub |-
+        Darpan MySQL CPU above 80% for 15 minutes (burstable credits draining)
+        Means: the database is slowing down; once credits run out, everything slows.
+        1. Read the slow queries (logs link).
+        2. Match them to the runs active now.
+        3. Sustained: plan a larger instance class.
+        Logs: /aws/rds/instance/${Database}/slowquery
+        Query: fields @timestamp, @message | sort @timestamp desc | limit 50
+        Open database: https://${AWS::Region}.console.aws.amazon.com/rds/home?region=${AWS::Region}#database:id=${Database};is-cluster=false
       Namespace: AWS/RDS
       MetricName: CPUUtilization
       Dimensions:
@@ -1546,7 +1586,13 @@ Resources:
           an OS-level hang on the NAT cuts all task egress; reboot it and say so. Hardware (system check) failures
           are handled by EC2 simplified auto-recovery, which keeps the instance id and the Elastic IP
     Properties:
-      AlarmDescription: Darpan NAT instance failed its instance status check for 3 minutes (rebooting it); task egress is down
+      AlarmDescription: !Sub |-
+        Darpan NAT instance failed its instance status check for 3 minutes (rebooting it); task egress is down
+        Means: the task cannot reach partner APIs or AWS services; scheduled runs fail and a new task cannot start.
+        1. The alarm reboots the instance: wait 5 minutes for OK.
+        2. Not back: open the instance and stop/start it (the Elastic IP stays).
+        3. Once OK, rerun the runs that failed.
+        Open NAT instance: https://${AWS::Region}.console.aws.amazon.com/ec2/home?region=${AWS::Region}#InstanceDetails:instanceId=${NatInstance}
       Namespace: AWS/EC2
       MetricName: StatusCheckFailed_Instance
       Dimensions:
@@ -1563,7 +1609,13 @@ Resources:
   NatSystemCheckAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Darpan NAT instance failed its system status check (EC2 auto-recovery should move it); task egress is down
+      AlarmDescription: !Sub |-
+        Darpan NAT instance failed its system status check (EC2 auto-recovery should move it); task egress is down
+        Means: AWS hardware under the NAT instance failed; outbound calls are down.
+        1. EC2 auto-recovery should move it: wait 10 minutes for OK.
+        2. Not back: open the instance and stop/start it (the Elastic IP stays).
+        3. Once OK, rerun the runs that failed.
+        Open NAT instance: https://${AWS::Region}.console.aws.amazon.com/ec2/home?region=${AWS::Region}#InstanceDetails:instanceId=${NatInstance}
       Namespace: AWS/EC2
       MetricName: StatusCheckFailed_System
       Dimensions:
@@ -1585,7 +1637,13 @@ Resources:
           storage autoscaling grows the volume toward MaxAllocatedStorage, but at most once per 6 hours and never past
           it; under 2 GiB free for 15 minutes means it is not keeping up or has hit the ceiling (DAR-OPS-018)
     Properties:
-      AlarmDescription: Darpan MySQL has had under 2 GiB of free storage for 15 minutes
+      AlarmDescription: !Sub |-
+        Darpan MySQL has had under 2 GiB of free storage for 15 minutes
+        Means: the database is nearly full; writes will fail.
+        1. Open the database: storage autoscaling should grow it (up to its maximum).
+        2. At the maximum: raise MaxAllocatedStorage by a reviewed change set.
+        3. Find what grew (retention jobs, DAR-BE-266).
+        Open database: https://${AWS::Region}.console.aws.amazon.com/rds/home?region=${AWS::Region}#database:id=${Database};is-cluster=false
       Namespace: AWS/RDS
       MetricName: FreeStorageSpace
       Dimensions:
@@ -1607,7 +1665,14 @@ Resources:
           max_connections is 200 and one task's pool tops out at 140; above 170 for 10 minutes means a leak, a second
           task, or admin sessions crowding out the app (DAR-OPS-018)
     Properties:
-      AlarmDescription: Darpan MySQL has held more than 170 connections for 10 minutes (max_connections 200)
+      AlarmDescription: !Sub |-
+        Darpan MySQL has held more than 170 connections for 10 minutes (max_connections 200)
+        Means: close to the limit of 200; new requests will start failing.
+        1. Check active runs and errors (logs link).
+        2. Connections leaking with no run active: restart the task after checking no runs are live.
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /ERROR|Exception|OutOfMemory/ | sort @timestamp desc | limit 100
+        Open database: https://${AWS::Region}.console.aws.amazon.com/rds/home?region=${AWS::Region}#database:id=${Database};is-cluster=false
       Namespace: AWS/RDS
       MetricName: DatabaseConnections
       Dimensions:
@@ -1630,7 +1695,15 @@ Resources:
           HTTPCode_Target_5XX_Count never sees. Two 5-minute periods, because a deploy's few minutes with no task
           answer 503 by design and should not page (DAR-OPS-018)
     Properties:
-      AlarmDescription: The load balancer answered more than 25 of its own 5xx in each of two consecutive 5-minute periods
+      AlarmDescription: !Sub |-
+        The load balancer answered more than 25 of its own 5xx in each of two consecutive 5-minute periods
+        Means: the load balancer itself is failing requests, usually because no task is healthy or requests time out.
+        1. Open the ECS service: is the task healthy?
+        2. If the no-healthy-task alarm is also firing, follow that one.
+        3. Otherwise read the app errors (logs link).
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /ERROR|Exception|OutOfMemory/ | sort @timestamp desc | limit 100
+        Open ECS service: https://${AWS::Region}.console.aws.amazon.com/ecs/v2/clusters/${Cluster}/services/${Service.Name}/health?region=${AWS::Region}
       Namespace: AWS/ApplicationELB
       MetricName: HTTPCode_ELB_5XX_Count
       Dimensions:
@@ -1667,7 +1740,16 @@ Resources:
           filters, log groups or alert subscriptions that would report them. Trail changes alarm even through
           CloudFormation (they are rare and reviewed), so the change set that adds this alarm fires it once
     Properties:
-      AlarmDescription: SEV1 security - the audit trail or the alerting itself was changed or deleted (CloudTrail, alarms, metric filters, log groups, alert subscriptions, GuardDuty detector, filters or trusted-IP lists)
+      AlarmDescription: !Sub |-
+        SEV1 security - the audit trail or the alerting itself was changed or deleted (CloudTrail, alarms, metric filters, log groups, alert subscriptions, GuardDuty detector, filters or trusted-IP lists)
+        Means: someone may be blinding detection before an attack, or a change was made by hand.
+        1. Find who did it (logs link): userIdentity and sourceIPAddress.
+        2. A change set you ran just now: no action.
+        3. Not planned: treat the session as stolen: sign out every AWS session (Builder ID > Security > Delete all active sessions) and change the Google password.
+        4. Restore the trail and alarms from the template by a reviewed change set.
+        Logs: /aws/cloudtrail/${AWS::StackName}
+        Query: fields eventTime, eventSource, eventName, userIdentity.arn, sourceIPAddress | filter eventSource = 'cloudtrail.amazonaws.com' or eventName like /Delete|Disable|Unsubscribe|Filter|IPSet|Detector/ | sort eventTime desc
+        Open Builder ID sessions: https://profile.aws.amazon.com/
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: TrailTampering
       Statistic: Sum
@@ -1692,7 +1774,15 @@ Resources:
       com.aws.cloudformation.Context:
         why: an ECS Exec shell is root in the container that holds every prod secret (risk R-10); it is only ever an incident tool
     Properties:
-      AlarmDescription: SEV1 security - someone opened a shell inside the prod container (ECS Exec)
+      AlarmDescription: !Sub |-
+        SEV1 security - someone opened a shell inside the prod container (ECS Exec)
+        Means: someone has a shell in the task that holds every secret.
+        1. Read the session (logs link).
+        2. Not planned: stop the task (ECS starts a fresh one), then rotate the JWT key, DB password and field-encryption key (encryption-key-management.md).
+        3. Then treat the session as stolen: sign out every AWS session (Builder ID > Security > Delete all active sessions) and change the Google password.
+        Logs: /ecs/${AWS::StackName}/exec
+        Query: fields @timestamp, @message | sort @timestamp desc | limit 200
+        Open Builder ID sessions: https://profile.aws.amazon.com/
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: ContainerShell
       Statistic: Sum
@@ -1719,7 +1809,14 @@ Resources:
           nobody uses the root user (human access is federated through AWS Settings). A single-Region trail may miss
           root sign-ins, which AWS records in us-east-1; root API calls in this Region still land here
     Properties:
-      AlarmDescription: SEV1 security - the AWS root user was used in the prod project
+      AlarmDescription: !Sub |-
+        SEV1 security - the AWS root user was used in the prod project
+        Means: nobody uses root; this is a mistake or an attacker.
+        1. See what root did (logs link).
+        2. Check aditi@drpn.ai for password-reset or sign-in mail.
+        3. Not you: change the root password in AWS Settings, check root MFA, and look for changes root made.
+        Logs: /aws/cloudtrail/${AWS::StackName}
+        Query: fields eventTime, eventSource, eventName, sourceIPAddress, userAgent | filter userIdentity.type = 'Root' | sort eventTime desc
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: RootUse
       Statistic: Sum
@@ -1749,7 +1846,14 @@ Resources:
           does not get it (checked 2026-12-12: 0 IAM events here, 360 in us-east-1 over 14 days). GuardDuty, once on,
           is the IAM watcher (it analyses global events in every Region where it runs)
     Properties:
-      AlarmDescription: Security - a prod secret or encryption key was created, changed or deleted by hand, outside a CloudFormation change set
+      AlarmDescription: !Sub |-
+        Security - an IAM role or policy, a prod secret or an encryption key was created, changed or deleted by hand, outside a CloudFormation change set
+        Means: access was changed outside a change set; an attacker might be keeping a way in.
+        1. Find the call (logs link).
+        2. AWS's own changes (AWSReservedSSO, AWSManagedAccountManagement, an AWS service) are expected: no action.
+        3. Not planned: undo it, rotate that secret and restart the task; then treat the session as stolen: sign out every AWS session (Builder ID > Security > Delete all active sessions) and change the Google password.
+        Logs: /aws/cloudtrail/${AWS::StackName}
+        Query: fields eventTime, eventSource, eventName, userIdentity.arn, sourceIPAddress | filter eventSource in ['iam.amazonaws.com', 'secretsmanager.amazonaws.com', 'kms.amazonaws.com'] and not ispresent(userIdentity.invokedBy) and eventName not like /^(Get|List|Describe)/ | sort eventTime desc
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: HandAccessChange
       Statistic: Sum
@@ -1777,7 +1881,15 @@ Resources:
           or deleted, a bucket policy or ACL loosened. Deploys make the AllowedCidr ingress change through
           CloudFormation, so they do not count
     Properties:
-      AlarmDescription: SEV1 security - a firewall rule, route, database snapshot share or bucket policy was changed by hand, outside a CloudFormation change set
+      AlarmDescription: !Sub |-
+        SEV1 security - a firewall rule, route, database snapshot share or bucket policy was changed by hand, outside a CloudFormation change set
+        Means: something may have been opened to the internet, or data shared out.
+        1. Find the call (logs link).
+        2. Not planned: undo it now (ingress rule, route, snapshot share or bucket policy).
+        3. A shared DB snapshot means client data may have left: customer-notice rule (incident plan, section 6).
+        4. Then treat the session as stolen: sign out every AWS session (Builder ID > Security > Delete all active sessions) and change the Google password.
+        Logs: /aws/cloudtrail/${AWS::StackName}
+        Query: fields eventTime, eventSource, eventName, userIdentity.arn, sourceIPAddress | filter eventName like /Ingress|Route|DBSnapshot|ModifyDBInstance|DeleteDBInstance|BucketPolicy|BucketAcl|PublicAccessBlock/ and not ispresent(userIdentity.invokedBy) | sort eventTime desc
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: HandExposureChange
       Statistic: Sum
@@ -1805,7 +1917,14 @@ Resources:
           secret on each update through invokedBy. Anyone else reading the field-encryption key, JWT key or DB
           password is either Aditi on purpose or someone who should not
     Properties:
-      AlarmDescription: Security - a prod secret (DB password, JWT or encryption key) was read by a person, not by the app
+      AlarmDescription: !Sub |-
+        Security - a prod secret (DB password, JWT or encryption key) was read by a person, not by the app
+        Means: a person read a prod secret.
+        1. Who and which secret (logs link).
+        2. Aditi on purpose: no action.
+        3. Anyone else: rotate that secret, restart the task, then treat the session as stolen: sign out every AWS session (Builder ID > Security > Delete all active sessions) and change the Google password.
+        Logs: /aws/cloudtrail/${AWS::StackName}
+        Query: fields eventTime, userIdentity.arn, requestParameters.secretId, sourceIPAddress | filter eventName = 'GetSecretValue' and not ispresent(userIdentity.invokedBy) | sort eventTime desc
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: SecretReadByPerson
       Statistic: Sum
@@ -1832,7 +1951,14 @@ Resources:
           a stolen key probing what it may do fails a lot, fast. The managed SCP denies some reads to everyone, so a
           person browsing the console also collects denials: the threshold sits above that (tune after the first week)
     Properties:
-      AlarmDescription: Security - more than 30 AWS calls were refused in 5 minutes (someone probing what a credential can do)
+      AlarmDescription: !Sub |-
+        Security - more than 30 AWS calls were refused in 5 minutes (someone probing what a credential can do)
+        Means: something is trying AWS calls it is not allowed to make.
+        1. Who and what (logs link).
+        2. A known role after a change: SEV3, fix its permissions.
+        3. An unknown caller: SEV1 stolen credential; treat the session as stolen: sign out every AWS session (Builder ID > Security > Delete all active sessions) and change the Google password.
+        Logs: /aws/cloudtrail/${AWS::StackName}
+        Query: filter errorCode like /AccessDenied|Unauthorized/ | stats count(*) as n by userIdentity.arn, eventName, sourceIPAddress | sort n desc
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: AccessDenied
       Statistic: Sum
@@ -1862,7 +1988,14 @@ Resources:
           a person mistyping refuses a few times; password guessing or a leaked-password list (credential stuffing)
           refuses dozens. The per-account lockout stops one account being guessed, not many accounts once each
     Properties:
-      AlarmDescription: Security - more than 20 sign-ins were refused in 5 minutes (password guessing across accounts)
+      AlarmDescription: !Sub |-
+        Security - more than 20 sign-ins were refused in 5 minutes (password guessing across accounts)
+        Means: someone is guessing passwords across accounts.
+        1. Which usernames and from where (logs link).
+        2. Did any of them sign in successfully afterwards (login history, new-device emails)? A success is SEV1: disable that user.
+        3. One IP hammering: the WAF rate rule should block it; if not, block it in the WAF.
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /Login refused for username/ | sort @timestamp desc | limit 200
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: SignInRefusals
       Statistic: Sum
@@ -1884,7 +2017,13 @@ Resources:
   LockoutAlarm:
     Type: AWS::CloudWatch::Alarm
     Properties:
-      AlarmDescription: Security - 3 or more sign-ins were refused by an account lockout in 15 minutes (someone kept guessing a locked account)
+      AlarmDescription: !Sub |-
+        Security - 3 or more sign-ins were refused by an account lockout in 15 minutes (someone kept guessing a locked account)
+        Means: someone kept guessing an account after it locked.
+        1. Which accounts (logs link).
+        2. Tell that user; check their login history for a success afterwards (a success is SEV1: disable the user).
+        Logs: /ecs/${AWS::StackName}/darpan
+        Query: fields @timestamp, @message | filter @message like /Login refused for username/ and @message like /DISTMP/ | sort @timestamp desc | limit 200
       Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
       MetricName: Lockouts
       Statistic: Sum
@@ -1903,7 +2042,14 @@ Resources:
           background scanners are blocked at about 10 an hour (2026-12-11); a few hundred in 5 minutes is an attack
           aimed at Darpan, worth a look even though the WAF is holding
     Properties:
-      AlarmDescription: Security - the web firewall blocked more than 300 requests in 5 minutes (an attack wave on api)
+      AlarmDescription: !Sub |-
+        Security - the web firewall blocked more than 300 requests in 5 minutes (an attack wave on api)
+        Means: the web firewall is holding off an attack wave.
+        1. Which rules and IPs (logs link).
+        2. Check the app still answers (no other alarm firing).
+        3. Real users blocked: adjust the rule by a reviewed change set.
+        Logs: aws-waf-logs-${AWS::StackName}
+        Query: filter action = 'BLOCK' | stats count(*) as n by httpRequest.clientIp, terminatingRuleId | sort n desc | limit 20
       Namespace: AWS/WAFV2
       MetricName: BlockedRequests
       Dimensions:
@@ -1964,6 +2110,8 @@ Resources:
         must:
           - the webhook URL is read from Secrets Manager, never an environment variable or this file (the repo is public)
           - SEV1 alarms and GuardDuty severity 7+ mention <users/all>, so members' phones notify
+          - each alarm's playbook lives in its AlarmDescription (first line = headline; "Logs:", "Query:" and
+            "Open <name>:" lines become links; the rest are the next steps), so the alert email carries it too
     Properties:
       FunctionName: !Sub '${AWS::StackName}-alert-chat'
       Description: Posts prod alerts (alarms, GuardDuty findings) to the alerts chat room (DAR-OPS-044)
@@ -1979,11 +2127,20 @@ Resources:
           STACK_NAME: !Ref AWS::StackName
       Code:
         ZipFile: |
-          import json, os, urllib.request
+          import json, os, urllib.request, urllib.parse
+          from datetime import datetime, timedelta, timezone
           import boto3
 
           _secrets = boto3.client("secretsmanager")
           _url = None
+          REG = os.environ.get("AWS_REGION", "us-east-2")
+          CW = f"https://{REG}.console.aws.amazon.com/cloudwatch/home?region={REG}"
+          RUNBOOK = "Runbook: docs/security/incident-response-plan.md, section 4.1"
+          _S = ["1. Check the actor and source IP in the finding.", "2. Not you: sign out every AWS session (Builder ID > Security) and change the Google password.", "3. Look for changes made by that identity (trail log)."]
+          _M = ["1. Find the instance or task in the finding.", "2. Stop it (ECS starts a fresh task).", "3. Find how it got in; rotate the secrets it could read."]
+          G = {k: _S for k in ("UnauthorizedAccess", "CredentialAccess", "PrivilegeEscalation", "Persistence", "Exfiltration", "Policy", "Stealth", "Discovery", "Impact")}
+          G.update({k: _M for k in ("CryptoCurrency", "Backdoor", "Trojan", "Execution")})
+          G["Recon"] = ["1. Usually internet scanning: check the target.", "2. Repeated or from inside the VPC: check security groups."]
 
 
           def _webhook():
@@ -1993,6 +2150,69 @@ Resources:
               return _url
 
 
+          def _esc(v):
+              return urllib.parse.quote(v, safe="").replace("%", "*")
+
+
+          def _insights(group, query, t):
+              a, b = (_esc((t + timedelta(minutes=d)).strftime("%Y-%m-%dT%H:%M:%S.000Z")) for d in (-30, 10))
+              return (f"{CW}#logsV2:logs-insights$3FqueryDetail$3D~(end~'{b}~start~'{a}~timeType~'ABSOLUTE~tz~'UTC"
+                      f"~editorString~'{_esc(query)}~source~(~'{_esc(group)}))")
+
+
+          def _time(s):
+              try:
+                  return datetime.strptime(s, "%Y-%m-%dT%H:%M:%S.%f%z").astimezone(timezone.utc).replace(tzinfo=None)
+              except (TypeError, ValueError):
+                  return datetime.utcnow()
+
+
+          def _when(t):
+              return (t + timedelta(hours=5, minutes=30)).strftime("%d %b %H:%M IST") + t.strftime(" (%H:%M UTC)")
+
+
+          def _alarm(m, stack):
+              state, t = m.get("NewStateValue", "?"), _time(m.get("StateChangeTime"))
+              head, *rest = (m.get("AlarmDescription") or m["AlarmName"]).split("\n")
+              meta, body = {}, []
+              for line in rest:
+                  k, _, v = line.partition(": ")
+                  if k in ("Logs", "Query") or k.startswith("Open "):
+                      meta[k] = v
+                  else:
+                      body.append(line)
+              up = state == "ALARM"
+              icon = {"ALARM": "\U0001F534", "OK": "\U0001F7E2"}.get(state, "⚪")
+              out = [f"{'<users/all> ' if up and head.startswith('SEV1') else ''}{icon} *{state}* · {stack} · {_when(t)}", f"*{head}*"]
+              links = []
+              if up:
+                  out += [f"_Why it fired:_ {m.get('NewStateReason', '')}"] + body
+                  if "Logs" in meta and "Query" in meta:
+                      links.append(f"<{_insights(meta['Logs'], meta['Query'], t)}|\U0001F50E Logs for this alert>")
+                  links += [f"<{v}|{k[5:]}>" for k, v in meta.items() if k.startswith("Open ")]
+              else:
+                  out.append("Back to normal. If an incident is open, add this time to its timeline.")
+              links += [f"<{CW}#alarmsV2:alarm/{urllib.parse.quote(m['AlarmName'], safe='')}|Alarm>",
+                        f"<{CW}#dashboards/dashboard/{stack}-system|Dashboard>"]
+              out.append(" · ".join(links))
+              if up:
+                  out.append(RUNBOOK)
+              return "\n".join(out)
+
+
+          def _guardduty(m, stack):
+              d = m.get("detail", {})
+              sev, typ = float(d.get("severity", 0)), d.get("type", "")
+              k = typ.split(":")[0]
+              steps = (["Sample finding (a test): nothing to do."] if d.get("service", {}).get("additionalInfo", {}).get("sample")
+                       else G.get(k, ["1. Read the finding (link).", "2. Severity 7+ is SEV1; 4 to 6.9 is SEV2."]))
+              url = (f"https://{REG}.console.aws.amazon.com/guardduty/home?region={REG}"
+                     f"#/findings?macros=current&fId={urllib.parse.quote(d.get('id', ''))}")
+              return "\n".join([f"{'<users/all> ' if sev >= 7 else ''}\U0001F6E1 *GuardDuty {sev:g}* · {stack} · {_when(_time(None))}",
+                                f"*{d.get('title', typ or 'finding')}*", d.get("description", ""), f"Type: {typ}"]
+                               + steps + [f"<{url}|Finding> · {RUNBOOK}"])
+
+
           def _text(raw):
               stack = os.environ.get("STACK_NAME", "prod")
               try:
@@ -2000,18 +2220,9 @@ Resources:
               except ValueError:
                   return f"[{stack}] {raw}"
               if "AlarmName" in m:
-                  state = m.get("NewStateValue", "?")
-                  desc = m.get("AlarmDescription") or m["AlarmName"]
-                  icon = {"ALARM": "\U0001F534", "OK": "\U0001F7E2"}.get(state, "⚪")
-                  loud = state == "ALARM" and desc.startswith("SEV1")
-                  head = "<users/all> " if loud else ""
-                  return f"{head}{icon} {state} [{stack}] {desc}\n{m.get('NewStateReason', '')}"
+                  return _alarm(m, stack)
               if m.get("source") == "aws.guardduty":
-                  d = m.get("detail", {})
-                  sev = float(d.get("severity", 0))
-                  head = "<users/all> " if sev >= 7 else ""
-                  return (f"{head}\U0001F6E1 GuardDuty {sev:g} [{stack}] {d.get('title', d.get('type', 'finding'))}\n"
-                          f"{d.get('description', '')}\n{d.get('type', '')} {d.get('id', '')}")
+                  return _guardduty(m, stack)
               return f"[{stack}] {json.dumps(m)}"
 
 
