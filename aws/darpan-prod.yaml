@@ -173,6 +173,20 @@ Parameters:
   AlertEmail:
     Type: String
     Description: Receives the alarm and budget emails (the alarm subscription needs one confirmation click).
+  AlertChatWebhookSecretArn:
+    Type: String
+    Default: ''
+    AllowedPattern: '^(|arn:aws:secretsmanager:.+:secret:AlertChatWebhookSecret-.+)$'
+    Description: >-
+      DAR-OPS-044. ARN of a Secrets Manager secret named AlertChatWebhookSecret holding the alerts chat room's incoming
+      webhook URL (made by hand; the URL is a credential and this repo is public). Empty: alerts go by email only.
+  GuardDutyEnabled:
+    Type: String
+    Default: 'false'
+    AllowedValues: ['true', 'false']
+    Description: >-
+      DAR-OPS-044. true creates the GuardDuty detector and sends findings of severity 4+ to the alerts topic. Needs the
+      project's "Activate advanced features" first (the managed SCP denies guardduty:* until then).
   MonthlyBudgetUsd:
     Type: Number
     Default: 175
@@ -201,6 +215,8 @@ Conditions:
   HasCryptPassOld: !Not [!Equals [!Ref CryptPassOldSecretArn, '']]
   HasAnthropicFederation: !Not [!Equals [!Ref AnthropicFederationRuleId, '']]
   HasTask: !Equals [!Ref DesiredCount, 1]
+  HasAlertChat: !Not [!Equals [!Ref AlertChatWebhookSecretArn, '']]
+  GuardDutyOn: !Equals [!Ref GuardDutyEnabled, 'true']
 
 Resources:
   # ---------- Network ----------
@@ -912,9 +928,43 @@ Resources:
       IsMultiRegionTrail: false
       IncludeGlobalServiceEvents: true
       EnableLogFileValidation: true
+      CloudWatchLogsLogGroupArn: !GetAtt TrailLogGroup.Arn
+      CloudWatchLogsRoleArn: !GetAtt TrailToLogsRole.Arn
       EventSelectors:
         - ReadWriteType: All
           IncludeManagementEvents: true
+
+  TrailLogGroup:
+    Type: AWS::Logs::LogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          DAR-OPS-044: the trail's live copy, so security events can raise alarms within minutes (the S3 copy is the
+          locked record; this one is for alerting). Management events only, well under 1 GB a month
+    Properties:
+      LogGroupName: !Sub '/aws/cloudtrail/${AWS::StackName}'
+      RetentionInDays: !Ref LogRetentionDays
+
+  TrailToLogsRole:
+    Type: AWS::IAM::Role
+    Properties:
+      PermissionsBoundary: !Sub 'arn:aws:iam::${AWS::AccountId}:policy/${RoleBoundaryPolicyName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: cloudtrail.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: write-trail-log-group
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${TrailLogGroup.Arn}'
 
   # ---------- VPC flow logs (DAR-OPS-018) ----------
   FlowLogGroup:
@@ -1594,6 +1644,465 @@ Resources:
       TreatMissingData: notBreaching
       AlarmActions: [!Ref AlertTopic]
       OKActions: [!Ref AlertTopic]
+
+  # ---------- Security alerts (DAR-OPS-044) ----------
+  # Every alarm above watches availability; these watch for an intruder. Alarm descriptions that start with "SEV1"
+  # are the ones the chat relay escalates (it mentions everyone in the room, so phones ring). Changes made through
+  # CloudFormation carry userIdentity.invokedBy = cloudformation.amazonaws.com and do not count as hand changes;
+  # NOT EXISTS is spelled out because a != comparison on an absent field does not match.
+  TrailTamperingFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: '{ (($.eventSource = "cloudtrail.amazonaws.com") && (($.eventName = "StopLogging") || ($.eventName = "DeleteTrail") || ($.eventName = "UpdateTrail") || ($.eventName = "PutEventSelectors"))) || ((($.eventName = "DeleteLogGroup") || ($.eventName = "DeleteMetricFilter") || ($.eventName = "DeleteAlarms") || ($.eventName = "DisableAlarmActions") || ($.eventName = "DeleteDetector") || ($.eventName = "UpdateDetector") || ($.eventName = "CreateFilter") || ($.eventName = "UpdateFilter") || ($.eventName = "CreateIPSet") || ($.eventName = "UpdateIPSet") || ($.eventName = "DisassociateFromAdministratorAccount") || ($.eventName = "DeleteSubscription") || ($.eventName = "Unsubscribe")) && ($.userIdentity.invokedBy NOT EXISTS)) }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: TrailTampering, MetricValue: '1', DefaultValue: 0 }
+
+  TrailTamperingAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          an intruder's first move is to blind the record: stop or change the trail, or delete the alarms, metric
+          filters, log groups or alert subscriptions that would report them. Trail changes alarm even through
+          CloudFormation (they are rare and reviewed), so the change set that adds this alarm fires it once
+    Properties:
+      AlarmDescription: SEV1 security - the audit trail or the alerting itself was changed or deleted (CloudTrail, alarms, metric filters, log groups, alert subscriptions, GuardDuty detector, filters or trusted-IP lists)
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: TrailTampering
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  ContainerShellFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: '{ ($.eventSource = "ecs.amazonaws.com") && ($.eventName = "ExecuteCommand") }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: ContainerShell, MetricValue: '1', DefaultValue: 0 }
+
+  ContainerShellAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: an ECS Exec shell is root in the container that holds every prod secret (risk R-10); it is only ever an incident tool
+    Properties:
+      AlarmDescription: SEV1 security - someone opened a shell inside the prod container (ECS Exec)
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: ContainerShell
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  RootUseFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: '{ ($.userIdentity.type = "Root") && ($.userIdentity.invokedBy NOT EXISTS) && ($.eventType != "AwsServiceEvent") }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: RootUse, MetricValue: '1', DefaultValue: 0 }
+
+  RootUseAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          nobody uses the root user (human access is federated through AWS Settings). A single-Region trail may miss
+          root sign-ins, which AWS records in us-east-1; root API calls in this Region still land here
+    Properties:
+      AlarmDescription: SEV1 security - the AWS root user was used in the prod project
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: RootUse
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  HandAccessChangeFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: '{ (($.eventSource = "iam.amazonaws.com") || ($.eventSource = "secretsmanager.amazonaws.com") || ($.eventSource = "kms.amazonaws.com")) && ($.readOnly IS FALSE) && ($.userIdentity.invokedBy NOT EXISTS) }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: HandAccessChange, MetricValue: '1', DefaultValue: 0 }
+
+  HandAccessChangeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          secret and key writes all go through reviewed change sets; one made by hand (or by a stolen session) is a
+          person changing who can do what. Putting a secret value by hand (e.g. the webhook secret) fires it, as it
+          should. IAM is in the pattern but never reaches it: AWS records IAM in us-east-1 and this single-Region trail
+          does not get it (checked 2026-12-12: 0 IAM events here, 360 in us-east-1 over 14 days). GuardDuty, once on,
+          is the IAM watcher (it analyses global events in every Region where it runs)
+    Properties:
+      AlarmDescription: Security - a prod secret or encryption key was created, changed or deleted by hand, outside a CloudFormation change set
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: HandAccessChange
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  HandExposureChangeFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: '{ (($.eventName = "AuthorizeSecurityGroup*") || ($.eventName = "CreateRoute") || ($.eventName = "ReplaceRoute") || ($.eventName = "ModifyDBSnapshotAttribute") || ($.eventName = "CopyDBSnapshot") || ($.eventName = "ModifyDBInstance") || ($.eventName = "DeleteDBInstance") || ($.eventName = "PutBucketPolicy") || ($.eventName = "DeleteBucketPolicy") || ($.eventName = "PutBucketAcl") || ($.eventName = "DeletePublicAccessBlock") || ($.eventName = "CreateAccessPoint")) && ($.userIdentity.invokedBy NOT EXISTS) }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: HandExposureChange, MetricValue: '1', DefaultValue: 0 }
+
+  HandExposureChangeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          the ways data leaves: a firewall port opened, a route changed, a DB snapshot shared or copied, the DB changed
+          or deleted, a bucket policy or ACL loosened. Deploys make the AllowedCidr ingress change through
+          CloudFormation, so they do not count
+    Properties:
+      AlarmDescription: SEV1 security - a firewall rule, route, database snapshot share or bucket policy was changed by hand, outside a CloudFormation change set
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: HandExposureChange
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  SecretReadByPersonFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: !Sub '{ ($.eventName = "GetSecretValue") && ($.userIdentity.invokedBy NOT EXISTS) && (($.userIdentity.sessionContext.sessionIssuer.userName NOT EXISTS) || (($.userIdentity.sessionContext.sessionIssuer.userName != "${AWS::StackName}-TaskExecutionRole-*") && ($.userIdentity.sessionContext.sessionIssuer.userName != "${AWS::StackName}-AlertChatRole-*"))) }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: SecretReadByPerson, MetricValue: '1', DefaultValue: 0 }
+
+  SecretReadByPersonAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          only the task's execution role (at task start) and the alert relay read secrets; CloudFormation reads the DB
+          secret on each update through invokedBy. Anyone else reading the field-encryption key, JWT key or DB
+          password is either Aditi on purpose or someone who should not
+    Properties:
+      AlarmDescription: Security - a prod secret (DB password, JWT or encryption key) was read by a person, not by the app
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: SecretReadByPerson
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 0
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  AccessDeniedFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref TrailLogGroup
+      FilterPattern: '{ ($.errorCode = "*UnauthorizedOperation") || ($.errorCode = "AccessDenied*") }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: AccessDenied, MetricValue: '1', DefaultValue: 0 }
+
+  AccessDeniedAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          a stolen key probing what it may do fails a lot, fast. The managed SCP denies some reads to everyone, so a
+          person browsing the console also collects denials: the threshold sits above that (tune after the first week)
+    Properties:
+      AlarmDescription: Security - more than 30 AWS calls were refused in 5 minutes (someone probing what a credential can do)
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: AccessDenied
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 30
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  SignInRefusalFilter:
+    Type: AWS::Logs::MetricFilter
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: AuthFacadeSupport.collapseLoginFailure logs this line once per refused sign-in (wrong password, unknown user, lockout)
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '{ $.message = "Login refused for username*" }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: SignInRefusals, MetricValue: '1', DefaultValue: 0 }
+
+  SignInRefusalAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          a person mistyping refuses a few times; password guessing or a leaked-password list (credential stuffing)
+          refuses dozens. The per-account lockout stops one account being guessed, not many accounts once each
+    Properties:
+      AlarmDescription: Security - more than 20 sign-ins were refused in 5 minutes (password guessing across accounts)
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: SignInRefusals
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 20
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  LockoutFilter:
+    Type: AWS::Logs::MetricFilter
+    Properties:
+      LogGroupName: !Ref LogGroup
+      FilterPattern: '{ ($.message = "Login refused for username*") && ($.message = "*DISTMP*") }'
+      MetricTransformations:
+        - { MetricNamespace: !Sub 'Darpan/${AWS::StackName}/Security', MetricName: Lockouts, MetricValue: '1', DefaultValue: 0 }
+
+  LockoutAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Properties:
+      AlarmDescription: Security - 3 or more sign-ins were refused by an account lockout in 15 minutes (someone kept guessing a locked account)
+      Namespace: !Sub 'Darpan/${AWS::StackName}/Security'
+      MetricName: Lockouts
+      Statistic: Sum
+      Period: 900
+      EvaluationPeriods: 1
+      Threshold: 2
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  WafBlockSurgeAlarm:
+    Type: AWS::CloudWatch::Alarm
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          background scanners are blocked at about 10 an hour (2026-12-11); a few hundred in 5 minutes is an attack
+          aimed at Darpan, worth a look even though the WAF is holding
+    Properties:
+      AlarmDescription: Security - the web firewall blocked more than 300 requests in 5 minutes (an attack wave on api)
+      Namespace: AWS/WAFV2
+      MetricName: BlockedRequests
+      Dimensions:
+        - { Name: WebACL, Value: !Sub '${AWS::StackName}-alb' }
+        - { Name: Region, Value: !Ref AWS::Region }
+        - { Name: Rule, Value: ALL }
+      Statistic: Sum
+      Period: 300
+      EvaluationPeriods: 1
+      Threshold: 300
+      ComparisonOperator: GreaterThanThreshold
+      TreatMissingData: notBreaching
+      AlarmActions: [!Ref AlertTopic]
+
+  # ---------- Alert relay to the chat room (DAR-OPS-044) ----------
+  AlertChatLogGroup:
+    Type: AWS::Logs::LogGroup
+    Condition: HasAlertChat
+    Properties:
+      LogGroupName: !Sub '/aws/lambda/${AWS::StackName}-alert-chat'
+      RetentionInDays: !Ref LogRetentionDays
+
+  AlertChatRole:
+    Type: AWS::IAM::Role
+    Condition: HasAlertChat
+    Properties:
+      PermissionsBoundary: !Sub 'arn:aws:iam::${AWS::AccountId}:policy/${RoleBoundaryPolicyName}'
+      AssumeRolePolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Effect: Allow
+            Principal: { Service: lambda.amazonaws.com }
+            Action: sts:AssumeRole
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+      Policies:
+        - PolicyName: post-alerts-to-chat
+          PolicyDocument:
+            Version: '2012-10-17'
+            Statement:
+              - Effect: Allow
+                Action: [logs:CreateLogStream, logs:PutLogEvents]
+                Resource: !Sub '${AlertChatLogGroup.Arn}'
+              - Effect: Allow
+                Action: secretsmanager:GetSecretValue
+                Resource: !Ref AlertChatWebhookSecretArn
+
+  AlertChatFunction:
+    Type: AWS::Lambda::Function
+    Condition: HasAlertChat
+    DependsOn: AlertChatLogGroup
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          CloudWatch and EventBridge cannot post to Google Chat, and an SNS https subscription cannot answer Chat's
+          format, so a small function turns each alert into one chat message. Email stays subscribed beside it, so a
+          broken relay never silences an alert. Not in the VPC: it needs only the public Chat API
+        must:
+          - the webhook URL is read from Secrets Manager, never an environment variable or this file (the repo is public)
+          - SEV1 alarms and GuardDuty severity 7+ mention <users/all>, so members' phones notify
+    Properties:
+      FunctionName: !Sub '${AWS::StackName}-alert-chat'
+      Description: Posts prod alerts (alarms, GuardDuty findings) to the alerts chat room (DAR-OPS-044)
+      Runtime: python3.13
+      Architectures: [arm64]
+      Handler: index.handler
+      MemorySize: 128
+      Timeout: 15
+      Role: !GetAtt AlertChatRole.Arn
+      Environment:
+        Variables:
+          WEBHOOK_SECRET_ARN: !Ref AlertChatWebhookSecretArn
+          STACK_NAME: !Ref AWS::StackName
+      Code:
+        ZipFile: |
+          import json, os, urllib.request
+          import boto3
+
+          _secrets = boto3.client("secretsmanager")
+          _url = None
+
+
+          def _webhook():
+              global _url
+              if _url is None:
+                  _url = _secrets.get_secret_value(SecretId=os.environ["WEBHOOK_SECRET_ARN"])["SecretString"].strip()
+              return _url
+
+
+          def _text(raw):
+              stack = os.environ.get("STACK_NAME", "prod")
+              try:
+                  m = json.loads(raw)
+              except ValueError:
+                  return f"[{stack}] {raw}"
+              if "AlarmName" in m:
+                  state = m.get("NewStateValue", "?")
+                  desc = m.get("AlarmDescription") or m["AlarmName"]
+                  icon = {"ALARM": "\U0001F534", "OK": "\U0001F7E2"}.get(state, "⚪")
+                  loud = state == "ALARM" and desc.startswith("SEV1")
+                  head = "<users/all> " if loud else ""
+                  return f"{head}{icon} {state} [{stack}] {desc}\n{m.get('NewStateReason', '')}"
+              if m.get("source") == "aws.guardduty":
+                  d = m.get("detail", {})
+                  sev = float(d.get("severity", 0))
+                  head = "<users/all> " if sev >= 7 else ""
+                  return (f"{head}\U0001F6E1 GuardDuty {sev:g} [{stack}] {d.get('title', d.get('type', 'finding'))}\n"
+                          f"{d.get('description', '')}\n{d.get('type', '')} {d.get('id', '')}")
+              return f"[{stack}] {json.dumps(m)}"
+
+
+          def handler(event, context):
+              for record in event.get("Records", []):
+                  text = _text(record["Sns"]["Message"])[:3800]
+                  body = json.dumps({"text": text}).encode("utf-8")
+                  req = urllib.request.Request(_webhook(), data=body, method="POST",
+                                               headers={"Content-Type": "application/json; charset=UTF-8"})
+                  with urllib.request.urlopen(req, timeout=10) as resp:
+                      resp.read()
+
+  AlertChatInvokePermission:
+    Type: AWS::Lambda::Permission
+    Condition: HasAlertChat
+    Properties:
+      FunctionName: !Ref AlertChatFunction
+      Action: lambda:InvokeFunction
+      Principal: sns.amazonaws.com
+      SourceArn: !Ref AlertTopic
+
+  AlertChatSubscription:
+    Type: AWS::SNS::Subscription
+    Condition: HasAlertChat
+    DependsOn: AlertChatInvokePermission
+    Properties:
+      TopicArn: !Ref AlertTopic
+      Protocol: lambda
+      Endpoint: !GetAtt AlertChatFunction.Arn
+
+  # ---------- GuardDuty (DAR-OPS-044) ----------
+  Detector:
+    Type: AWS::GuardDuty::Detector
+    Condition: GuardDutyOn
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          AWS's own threat detection over this Region's CloudTrail, VPC flow and DNS logs: stolen-credential use,
+          known-bad IPs, crypto-mining, unusual API patterns. Foundational sources only; Fargate runtime monitoring
+          (an injected agent) is a later, separate decision
+    Properties:
+      Enable: true
+      FindingPublishingFrequency: FIFTEEN_MINUTES
+
+  FindingsRule:
+    Type: AWS::Events::Rule
+    Condition: GuardDutyOn
+    Properties:
+      Name: !Sub '${AWS::StackName}-guardduty-findings'
+      Description: GuardDuty findings of severity 4 (medium) and up go to the alerts topic (DAR-OPS-044)
+      EventPattern:
+        source: [aws.guardduty]
+        detail-type: [GuardDuty Finding]
+        detail:
+          severity: [{ numeric: ['>=', 4] }]
+      Targets:
+        - Id: alerts
+          Arn: !Ref AlertTopic
+
+  AlertTopicPolicy:
+    Type: AWS::SNS::TopicPolicy
+    Condition: GuardDutyOn
+    Metadata:
+      com.aws.cloudformation.Context:
+        why: >-
+          EventBridge needs a grant to publish GuardDuty findings. A topic policy replaces the default one, so the
+          account and CloudWatch alarms are granted here too; test-fire an alarm after the change set that adds this
+    Properties:
+      Topics: [!Ref AlertTopic]
+      PolicyDocument:
+        Version: '2012-10-17'
+        Statement:
+          - Sid: AccountOwner
+            Effect: Allow
+            Principal: { AWS: !Sub 'arn:aws:iam::${AWS::AccountId}:root' }
+            Action: [sns:Publish, sns:Subscribe, sns:GetTopicAttributes, sns:SetTopicAttributes, sns:ListSubscriptionsByTopic, sns:AddPermission, sns:RemovePermission, sns:DeleteTopic]
+            Resource: !Ref AlertTopic
+          - Sid: CloudWatchAlarms
+            Effect: Allow
+            Principal: { Service: cloudwatch.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              StringEquals: { 'aws:SourceAccount': !Ref AWS::AccountId }
+          - Sid: GuardDutyFindings
+            Effect: Allow
+            Principal: { Service: events.amazonaws.com }
+            Action: sns:Publish
+            Resource: !Ref AlertTopic
+            Condition:
+              ArnEquals: { 'aws:SourceArn': !GetAtt FindingsRule.Arn }
 
   Dashboard:
     Type: AWS::CloudWatch::Dashboard

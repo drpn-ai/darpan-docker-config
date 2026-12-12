@@ -100,6 +100,9 @@ Resources:
             Resource:
               - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/ecs/${AppStackName}/*'
               - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/vpc/flowlogs/${AppStackName}*'
+              # DAR-OPS-044: CloudTrail's delivery role into the trail log group, and the alert relay's own log group.
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/cloudtrail/${AppStackName}*'
+              - !Sub 'arn:aws:logs:${AWS::Region}:${AWS::AccountId}:log-group:/aws/lambda/${AppStackName}-alert-chat*'
           - Sid: DescribeLogGroups
             Effect: Allow
             Action: logs:DescribeLogGroups
@@ -113,6 +116,9 @@ Resources:
               - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:DbMasterSecret-*'
               # The outgoing field-encryption key during a rotation (app stack CryptPassOldSecretArn, DAR-OPS-019).
               - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:CryptPassOldSecret-*'
+              # DAR-OPS-044: the alert relay's chat webhook (made by hand, named AlertChatWebhookSecret; app stack
+              # AlertChatWebhookSecretArn). Only the relay's role reads it.
+              - !Sub 'arn:aws:secretsmanager:${AWS::Region}:${AWS::AccountId}:secret:AlertChatWebhookSecret-*'
           - Sid: MountRunFiles
             Effect: Allow
             Action: [elasticfilesystem:ClientMount, elasticfilesystem:ClientWrite]
@@ -383,6 +389,19 @@ Resources:
                 Effect: Allow
                 Action: [s3:GetBucketLocation, s3:GetBucketPolicy]
                 Resource: !Sub 'arn:aws:s3:::${AppStackName}-*'
+              # DAR-OPS-044 added the trail log group and its role, the alert relay and the GuardDuty detector and
+              # rule. A deploy never changes them; the reads a stack update could make on them are granted up front
+              # (same reason as ReadAuditResources).
+              - Sid: ReadSecurityAlertResources
+                Effect: Allow
+                Action: [lambda:GetFunction, lambda:GetPolicy, events:DescribeRule, guardduty:GetDetector, guardduty:ListDetectors]
+                Resource: '*'
+              - Sid: ReadSecurityAlertRoles
+                Effect: Allow
+                Action: iam:GetRole
+                Resource:
+                  - !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-TrailToLogsRole-*'
+                  - !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-AlertChatRole-*'
 
   InfraChangeRole:
     Type: AWS::IAM::Role
@@ -455,6 +474,57 @@ Resources:
                   # the Trail handler checks whether the account is in an organization (read-only)
                   - organizations:DescribeOrganization
                   - organizations:ListAWSServiceAccessForOrganization
+                Resource: '*'
+              # DAR-OPS-044: the alert relay (SNS -> chat), the GuardDuty findings rule and the detector. Named actions
+              # only, on the one function and the one rule: a reviewed-but-wrong template must not be able to add a
+              # GuardDuty suppression filter or trusted-IP list (that silences findings), or another function.
+              - Sid: AlertRelayFunction
+                Effect: Allow
+                Action:
+                  - lambda:CreateFunction
+                  - lambda:DeleteFunction
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:GetFunctionCodeSigningConfig
+                  - lambda:GetRuntimeManagementConfig
+                  - lambda:GetFunctionRecursionConfig
+                  - lambda:PutFunctionRecursionConfig
+                  - lambda:UpdateFunctionCode
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:ListVersionsByFunction
+                  - lambda:ListTags
+                  - lambda:TagResource
+                  - lambda:UntagResource
+                  - lambda:AddPermission
+                  - lambda:RemovePermission
+                  - lambda:GetPolicy
+                Resource: !Sub 'arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${AppStackName}-alert-chat'
+              - Sid: FindingsRule
+                Effect: Allow
+                Action:
+                  - events:PutRule
+                  - events:DeleteRule
+                  - events:DescribeRule
+                  - events:PutTargets
+                  - events:RemoveTargets
+                  - events:ListTargetsByRule
+                  - events:TagResource
+                  - events:UntagResource
+                  - events:ListTagsForResource
+                Resource: !Sub 'arn:aws:events:${AWS::Region}:${AWS::AccountId}:rule/${AppStackName}-guardduty-findings'
+              # GuardDuty has one detector per Region and no name to scope by. No filter, IP-set, threat-intel or
+              # member/administrator actions: those are how findings get hidden.
+              - Sid: ThreatDetection
+                Effect: Allow
+                Action:
+                  - guardduty:CreateDetector
+                  - guardduty:GetDetector
+                  - guardduty:UpdateDetector
+                  - guardduty:DeleteDetector
+                  - guardduty:ListDetectors
+                  - guardduty:TagResource
+                  - guardduty:UntagResource
+                  - guardduty:ListTagsForResource
                 Resource: '*'
               # DAR-OPS-018: the regional web ACL, its ALB association and its logging configuration.
               - Sid: WebAcl
@@ -588,6 +658,19 @@ Resources:
                 Condition:
                   StringEquals:
                     'iam:PassedToService': [ecs-tasks.amazonaws.com, ec2.amazonaws.com, vpc-flow-logs.amazonaws.com]
+              # DAR-OPS-044: each new role goes only to its own service.
+              - Sid: PassTrailToLogsRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-TrailToLogsRole-*'
+                Condition:
+                  StringEquals: { 'iam:PassedToService': cloudtrail.amazonaws.com }
+              - Sid: PassAlertChatRole
+                Effect: Allow
+                Action: iam:PassRole
+                Resource: !Sub 'arn:aws:iam::${AWS::AccountId}:role/${AppStackName}-AlertChatRole-*'
+                Condition:
+                  StringEquals: { 'iam:PassedToService': lambda.amazonaws.com }
               # ${AppStackName}-* also matches this deployer stack's own roles (darpan-prod-deployer-*).
               - Sid: NeverTheDeployerRoles
                 Effect: Deny
@@ -608,6 +691,8 @@ Resources:
                       - rds.amazonaws.com
                       - elasticfilesystem.amazonaws.com
                       - wafv2.amazonaws.com
+                      - guardduty.amazonaws.com
+                      - malware-protection.guardduty.amazonaws.com
               - Sid: EncryptedVolumesAndSecrets
                 Effect: Allow
                 Action: [kms:CreateGrant, kms:Decrypt, kms:DescribeKey, 'kms:GenerateDataKey*', 'kms:ReEncrypt*']
